@@ -364,7 +364,7 @@ struct Recorded {
     content_blocker: Option<crate::site::model::ContentBlockerView>,
     views: HashMap<TabId, (usize, usize)>,
     retiring_pages: HashMap<TabId, (usize, bool)>,
-    resize_acks: HashMap<TabId, std::time::Duration>,
+    resize_acks: HashMap<TabId, crate::host::ResizeHistory>,
     devtools_layouts: HashMap<TabId, ardia_engine::DevToolsLayout>,
     page_focus_refused: std::collections::HashSet<TabId>,
     page_focus_asks: Vec<TabId>,
@@ -961,8 +961,10 @@ impl MockUiHost {
     pub fn set_resize_ack_latency(&self, tab: TabId, latency: Option<std::time::Duration>) {
         let mut recorded = self.recorded.lock();
         match latency {
-            Some(latency) => recorded.resize_acks.insert(tab, latency),
-            None => recorded.resize_acks.remove(&tab),
+            Some(latency) => recorded.resize_acks.entry(tab).or_default().note(latency),
+            None => {
+                recorded.resize_acks.remove(&tab);
+            }
         };
     }
 
@@ -1991,7 +1993,7 @@ impl UiHost for MockUiHost {
         })
     }
 
-    fn resize_ack_latency(&self, tab_id: &TabId) -> Option<std::time::Duration> {
+    fn resize_ack_history(&self, tab_id: &TabId) -> Option<crate::host::ResizeHistory> {
         self.recorded.lock().resize_acks.get(tab_id).copied()
     }
 

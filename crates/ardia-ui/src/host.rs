@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use ardia_engine::{
     AutofillPromptAction, DownloadCommand, NativeViewHandle, PasswordPromptAction, PermissionResult,
@@ -15,6 +16,26 @@ pub const SETTINGS_WINDOW_ID: &str = "settings";
 use crate::host_data::{
     CastPanel, ExtensionList, ExtensionPopupView, HostSignal, ImportProgress, SyncStatus,
 };
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ResizeHistory([Duration; 3]);
+
+impl ResizeHistory {
+    pub fn note(&mut self, latency: Duration) {
+        self.0.rotate_right(1);
+        self.0[0] = latency;
+    }
+
+    pub fn latest(self) -> Duration {
+        self.0[0]
+    }
+
+    pub(crate) fn typical(self) -> Duration {
+        let mut samples = self.0;
+        samples.sort_unstable();
+        samples[1]
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct HostTabView {
@@ -273,8 +294,11 @@ pub trait UiHost: Send + Sync + 'static {
         false
     }
     fn tab_native_views(&self, tab_id: TabId) -> Option<HostTabView>;
-    fn resize_ack_latency(&self, _tab_id: &TabId) -> Option<std::time::Duration> {
+    fn resize_ack_history(&self, _tab_id: &TabId) -> Option<ResizeHistory> {
         None
+    }
+    fn resize_ack_latency(&self, tab_id: &TabId) -> Option<Duration> {
+        self.resize_ack_history(tab_id).map(ResizeHistory::latest)
     }
     fn tracks_page_slots(&self) -> bool {
         false

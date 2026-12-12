@@ -5120,9 +5120,9 @@ impl UiHost for AppCoordinator {
         self.retiring_page_of(&tab_id)
     }
 
-    fn resize_ack_latency(&self, tab_id: &TabId) -> Option<std::time::Duration> {
+    fn resize_ack_history(&self, tab_id: &TabId) -> Option<ardia_ui::host::ResizeHistory> {
         let bridge = self.bridge.lock();
-        bridge.resize_acks.latest(*bridge.tabs.by_left(tab_id)?)
+        bridge.resize_acks.history(*bridge.tabs.by_left(tab_id)?)
     }
 
     fn engine_mode_switching(&self) -> bool {

@@ -1,7 +1,9 @@
 use std::time::{Duration, Instant};
 
+use ardia_state::model::EffectiveLayout;
 use ardia_theme::motion::{
-    ARC_PEEK_OUT_MS, CubicBezier, PEEK_IN_MS, ease_in_out_cubic, ease_out_cubic,
+    ARC_PEEK_OUT_MS, CubicBezier, PEEK_IN_MS, SIDEBAR_DOCK_MS, Spring, ease_in_out_cubic,
+    ease_out_cubic,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -10,11 +12,13 @@ pub enum Curve {
     EaseInOut,
     EaseInQuad,
     EaseInOutQuad,
-    DockSlide,
+    StripSlide,
+    SidebarSlide,
     Linear,
 }
 
-pub const DOCK_SLIDE_MS: u64 = 200;
+pub const STRIP_SLIDE: Duration = Duration::from_millis(200);
+pub const SIDEBAR_SLIDE: Duration = Duration::from_millis(SIDEBAR_DOCK_MS);
 pub const PEEK_IN: Duration = Duration::from_millis(PEEK_IN_MS);
 pub const ARC_PEEK_OUT: Duration = Duration::from_millis(ARC_PEEK_OUT_MS);
 
@@ -26,20 +30,53 @@ pub fn peek_move(wanted: bool, arc: bool) -> (Duration, Curve) {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DockMove {
-    Jump,
-    ArcDock,
-    Slide,
+pub fn dock_move(
+    layout: EffectiveLayout,
+    animated: bool,
+    from_peek: bool,
+    distance: f32,
+) -> (Duration, Curve) {
+    if !animated || from_peek {
+        (Duration::ZERO, Curve::Linear)
+    } else if layout == EffectiveLayout::TopStrip {
+        (STRIP_SLIDE, Curve::StripSlide)
+    } else {
+        (SIDEBAR_SLIDE.mul_f32(distance.sqrt()), Curve::SidebarSlide)
+    }
 }
 
-pub fn dock_move(open: bool, animated: bool, arc: bool, peek_out: bool) -> DockMove {
-    if !animated || (arc && open && peek_out) {
-        DockMove::Jump
-    } else if arc {
-        DockMove::ArcDock
-    } else {
-        DockMove::Slide
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum DockResize {
+    Live,
+    Paced(Duration),
+    Hold,
+}
+
+impl DockResize {
+    pub(crate) fn for_page(history: crate::host::ResizeHistory, frame: Duration) -> Self {
+        let typical = history.typical();
+        if history.latest().max(typical) >= SIDEBAR_SLIDE {
+            Self::Hold
+        } else if typical > frame.saturating_mul(2) {
+            Self::Paced(typical)
+        } else {
+            Self::Live
+        }
+    }
+
+    pub(crate) fn covering_width(self, visible: f32, narrow: f32, wide: f32) -> f32 {
+        match self {
+            Self::Live => visible,
+            Self::Hold => wide,
+            Self::Paced(ack) if narrow < visible && visible < wide => {
+                let steps = SIDEBAR_SLIDE.div_duration_f32(ack).ceil().clamp(3.0, 10.0);
+                let landing = narrow + (wide - narrow) * 0.01;
+                let step = (wide - landing) / steps;
+                let passed = ((wide - visible) / step).floor();
+                (wide - passed * step).max(visible)
+            }
+            Self::Paced(_) => visible,
+        }
     }
 }
 
@@ -57,7 +94,12 @@ impl Curve {
                     1.0 - (-2.0 * t + 2.0).powi(2) / 2.0
                 }
             }
-            Curve::DockSlide => CubicBezier::EASE_IN_OUT.ease(f64::from(t)) as f32,
+            Curve::StripSlide => CubicBezier::EASE_IN_OUT.ease(f64::from(t)) as f32,
+            Curve::SidebarSlide => {
+                let spring = Spring::SIDEBAR_SHOW;
+                let peak = spring.response / (2.0 * (1.0 - spring.damping_ratio.powi(2)).sqrt());
+                (spring.value(f64::from(t) * peak, 0.0) / spring.value(peak, 0.0)) as f32
+            }
             Curve::Linear => t,
         }
     }
@@ -169,15 +211,43 @@ mod tests {
     }
 
     #[test]
-    fn arc_uses_the_same_move_in_both_directions_and_jumps_from_a_peek() {
-        assert_eq!(dock_move(true, false, false, false), DockMove::Jump);
-        assert_eq!(dock_move(true, true, true, true), DockMove::Jump);
-        assert_eq!(dock_move(false, true, true, false), DockMove::ArcDock);
-        assert_eq!(dock_move(false, true, false, false), DockMove::Slide);
-        assert_eq!(dock_move(true, true, true, false), DockMove::ArcDock);
-        assert_eq!(dock_move(true, true, false, false), DockMove::Slide);
-        assert!((Curve::DockSlide.apply(0.5) - 0.5).abs() < 1e-4);
-        assert!(Curve::DockSlide.apply(0.25) < 0.25);
+    fn the_sidebar_rises_to_the_first_peak_without_crossing_it() {
+        let progress = |ms: u64| Curve::SidebarSlide.apply(ms as f32 / SIDEBAR_DOCK_MS as f32);
+        for (ms, expected) in [(17, 0.09), (50, 0.49), (100, 0.90)] {
+            assert!(
+                (progress(ms) - expected).abs() < 0.015,
+                "{ms}: {}",
+                progress(ms)
+            );
+        }
+        assert_eq!(progress(0), 0.0);
+        assert_eq!(progress(SIDEBAR_DOCK_MS), 1.0);
+        assert!(progress(SIDEBAR_DOCK_MS - 8) > 0.999);
+        for ms in 1..=SIDEBAR_DOCK_MS {
+            assert!(progress(ms) >= progress(ms - 1));
+        }
+        for layout in [EffectiveLayout::Sidebar, EffectiveLayout::ArcSidebar] {
+            assert_eq!(dock_move(layout, false, false, 1.0).0, Duration::ZERO);
+            assert_eq!(dock_move(layout, true, true, 1.0).0, Duration::ZERO);
+            assert_eq!(dock_move(layout, true, false, 0.25).0, SIDEBAR_SLIDE / 2);
+        }
+    }
+
+    #[test]
+    fn resize_pacing_needs_repeated_backpressure_on_this_display() {
+        let mut history = crate::host::ResizeHistory::default();
+        let frame = Duration::from_secs(1) / 120;
+        let lag = Duration::from_millis(24);
+        history.note(lag);
+        assert_eq!(DockResize::for_page(history, frame), DockResize::Live);
+        history.note(frame);
+        history.note(lag);
+        assert_eq!(DockResize::for_page(history, frame), DockResize::Paced(lag));
+        assert_eq!(DockResize::for_page(history, frame * 2), DockResize::Live);
+        history.note(frame);
+        assert_eq!(DockResize::for_page(history, frame), DockResize::Live);
+        history.note(Duration::from_millis(450));
+        assert_eq!(DockResize::for_page(history, frame), DockResize::Hold);
     }
 
     #[test]

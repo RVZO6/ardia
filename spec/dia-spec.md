@@ -329,10 +329,10 @@ screen capture (frames 8–33 ms apart, most 17), so timings are ±1 frame. Edge
   narrower in one frame (a 2 pt settle over three frames after).
 - Hiding the docked sidebar (its button): the sidebar and the card's left edge slide out together, the page laid out at
   every step, much quicker than Dia: ease-out cubic, 100 ms (two hides, rms 1.3 %; Dia's spring misses it by 10 %).
-- Showing from hidden without the peek (⌘S) isn't in the recording: ours mirrors the hide, ease-out cubic over 100 ms
-  (#3586, 2026-12-09: it was the toolbar layout's 200 ms ease-in-out, so the same key took twice as long one way).
-- Ours (`ardia_theme::motion`: `PEEK_IN_MS`, `ARC_PEEK_OUT_MS`, `ARC_DOCK_MS`; the legacy `dockMotion.test.mjs` holds
-  the traced points), behind `sidebarSlide`.
+- Ardia keeps Arc's separate floating peek and immediate docking from that peek. For toggling the docked sidebar
+  in either layout, both directions follow the rise of Dia's spring above, normalized to its first peak over
+  170 ms so the card, controls and page never have to reverse an overshoot. Tabs across the top keep their
+  separate 200 ms ease-in-out.
 
 #### Arc note: Clear above the unpinned tabs (Arc's bundle and a user's screenshot, 2026-10-16)
 

@@ -13,7 +13,6 @@ use ardia_state::{
     Action, BrowserState, GroupId, Interest, NewTab, ProfileId, TabId, Topics, WindowId,
 };
 use ardia_theme::FieldSurface;
-use ardia_theme::motion::ARC_DOCK_MS;
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, Focusable, IntoElement, MouseButton, NativeView,
     ParentElement, Render, SharedString, Styled, Subscription, Task, Window, deferred, div,
@@ -47,7 +46,7 @@ use crate::store_link::{StoreChange, StoreLink};
 use crate::window::backdrop::BackdropDriver;
 use crate::window::chrome::{Chrome, ChromeUi};
 use crate::window::layout::{ChromeLayout, LayoutInput, Rect, chrome_layout};
-use crate::window::motion::{Curve, DOCK_SLIDE_MS, DockMove, Motion, dock_move};
+use crate::window::motion::{Curve, DockResize, Motion, dock_move};
 use crate::window::native_views::NativeViews;
 use crate::window::page_full_screen::entry_kind;
 use crate::window::page_overlays::{OverlayInput, PaneOverlayMsg, PaneOverlays, shows_empty_card};
@@ -78,9 +77,10 @@ pub const PROFILE_SLIDE: f32 = 24.0;
 pub const REMOVED_PIN_TITLE: &str = "Removed Pinned Tab";
 #[derive(Clone, Debug)]
 struct DockSlide {
-    duration: Duration,
+    frame: Duration,
     held_counted: bool,
-    decided: Option<(Vec<TabId>, bool)>,
+    paced_counted: bool,
+    decided: Option<(Vec<TabId>, DockResize)>,
 }
 
 pub const PAGE_FOCUS_RESTORE_WINDOW: Duration = Duration::from_secs(1);
@@ -1111,28 +1111,33 @@ impl BrowserWindowView {
             crate::sidebar::strip_hover::interrupt(self.window_id.as_str(), window);
             crate::sidebar::row_look::clear_hovered(self.window_id.as_str());
             let layout = self.state.effective_layout(self.window_id.as_str());
-            let arc = layout == EffectiveLayout::ArcSidebar;
-            let lands_from_strip_peek = shown
-                && layout == EffectiveLayout::TopStrip
-                && crate::sidebar::tab_strip::with_peek(&self.window_id, |peek| peek.out);
-            let (duration, curve) = match dock_move(
-                shown,
-                !self.reduce_motion(cx) && !lands_from_strip_peek,
-                arc,
-                self.peek.target() > 0.5,
-            ) {
-                DockMove::Jump => (Duration::ZERO, Curve::Linear),
-                DockMove::ArcDock => (Duration::from_millis(ARC_DOCK_MS), Curve::EaseOut),
-                DockMove::Slide => (Duration::from_millis(DOCK_SLIDE_MS), Curve::DockSlide),
-            };
+            let from_peek = shown
+                && match layout {
+                    EffectiveLayout::TopStrip => {
+                        crate::sidebar::tab_strip::with_peek(&self.window_id, |peek| peek.out)
+                    }
+                    EffectiveLayout::ArcSidebar => self.peek.target() > 0.5,
+                    EffectiveLayout::Sidebar => false,
+                };
+            let (duration, curve) = dock_move(
+                layout,
+                !self.reduce_motion(cx),
+                from_peek,
+                (self.dock.value(now) - target).abs(),
+            );
             let slowest_ack = (!duration.is_zero())
                 .then(|| self.slowest_resize_ack())
                 .flatten();
-            self.dock_slide = (!duration.is_zero()).then_some(DockSlide {
-                duration,
-                held_counted: false,
-                decided: None,
-            });
+            self.dock_slide =
+                (curve == Curve::SidebarSlide && !duration.is_zero()).then(|| DockSlide {
+                    frame: window
+                        .refresh_interval(cx)
+                        .filter(|frame| !frame.is_zero())
+                        .unwrap_or(Duration::from_secs(1) / 60),
+                    held_counted: false,
+                    paced_counted: false,
+                    decided: None,
+                });
             if !duration.is_zero() {
                 window.hold_interactive_motion();
                 ardia_telemetry::counts::count("sidebar_slides");
@@ -4535,35 +4540,42 @@ impl BrowserWindowView {
         shown_page_ids_in(&self.state, &self.window_id)
     }
 
-    fn dock_holds_page(&mut self, now: Instant) -> bool {
-        if !self.dock.running(now) {
-            return false;
+    fn dock_resize(&mut self, now: Instant) -> DockResize {
+        if !self.dock.running(now) || self.dock_slide.is_none() {
+            return DockResize::Live;
         }
-        let Some(slide) = self.dock_slide.as_ref() else {
-            return false;
-        };
         let panes: Vec<TabId> = self
             .visible_tabs()
             .iter()
             .map(|tab| tab.id.clone())
             .collect();
-        if let Some((decided_for, held)) = &slide.decided
+        let Some(slide) = self.dock_slide.as_mut() else {
+            return DockResize::Live;
+        };
+        if let Some((decided_for, resize)) = &slide.decided
             && *decided_for == panes
         {
-            return *held;
+            return *resize;
         }
-        let held = self
-            .slowest_resize_ack()
-            .is_some_and(|ack| ack > slide.duration);
-        let Some(slide) = self.dock_slide.as_mut() else {
-            return false;
-        };
-        slide.decided = Some((panes, held));
-        if held && !slide.held_counted {
-            slide.held_counted = true;
-            ardia_telemetry::counts::count("sidebar_slides_held_page_width");
+        let resize = panes
+            .iter()
+            .filter_map(|id| self.host.resize_ack_history(id))
+            .map(|history| DockResize::for_page(history, slide.frame))
+            .max()
+            .unwrap_or(DockResize::Live);
+        slide.decided = Some((panes, resize));
+        match resize {
+            DockResize::Hold if !slide.held_counted => {
+                slide.held_counted = true;
+                ardia_telemetry::counts::count("sidebar_slides_held_page_width");
+            }
+            DockResize::Paced(_) if !slide.paced_counted => {
+                slide.paced_counted = true;
+                ardia_telemetry::counts::count("sidebar_slides_paced_page_width");
+            }
+            _ => {}
         }
-        held
+        resize
     }
 
     fn slowest_resize_ack(&self) -> Option<Duration> {
@@ -5106,8 +5118,9 @@ impl BrowserWindowView {
                     if !clipped {
                         return element;
                     }
-                    let width =
-                        window.pixel_snap(px(viewport.right())) - window.pixel_snap(px(viewport.x));
+                    let width = (window.pixel_snap(px(viewport.right()))
+                        - window.pixel_snap(px(viewport.x)))
+                    .max(px(rect.w));
                     div()
                         .relative()
                         .size_full()
@@ -5118,8 +5131,7 @@ impl BrowserWindowView {
                                 .top_0()
                                 .h_full()
                                 .w(width)
-                                .when(chrome.layout.trailing, |this| this.left_0())
-                                .when(!chrome.layout.trailing, |this| this.right_0())
+                                .left(window.pixel_snap((px(rect.w) - width) / 2.0))
                                 .child(element),
                         )
                         .into_any_element()
@@ -5629,7 +5641,7 @@ impl BrowserWindowView {
         }
         self.drive_peek(&layout, peek_page_of(layout.page(), peek_lift), window, cx);
         let sidebar_edge = self.sync_sidebar_edge(&layout, window, cx);
-        let native_page = layout.native_page(self.dock_holds_page(now));
+        let native_page = layout.native_page(self.dock_resize(now));
         let natives = self.attach_natives(
             &layout,
             native_page,

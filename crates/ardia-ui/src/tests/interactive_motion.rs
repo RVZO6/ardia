@@ -343,7 +343,7 @@ fn dock_slide_holds_a_slow_page_at_one_width_and_resizes_it_once_at_the_end(
         "a page that lays out slowly isn't held until the sidebar lands"
     );
     assert!(
-        back[..7].iter().all(|(width, _)| *width == expanded.0),
+        back[..6].iter().all(|(width, _)| *width == expanded.0),
         "{back:?}"
     );
     assert_eq!(*back.last().expect("frames"), docked);
@@ -366,6 +366,150 @@ fn dock_slide_holds_a_slow_page_at_one_width_and_resizes_it_once_at_the_end(
         .handle
         .update(cx, |_, window, _| window.remove_window())
         .expect("open");
+}
+
+#[gpui::test]
+fn dock_slide_translates_a_busy_page_inside_the_live_clip_without_scaling_it(
+    cx: &mut TestAppContext,
+) {
+    use crate::sidebar::motion_clock;
+    use ardia_state::settings::SettingsPatch;
+    use std::time::Duration;
+
+    let _clock = SteppedClock::start();
+    let sharing = super::usage_sharing::sharing_on("dock-slide-paced-page");
+    let display = cx.update(|cx| cx.primary_display().expect("display").id());
+    let tick = Duration::from_secs(1) / 120;
+    cx.simulate_display_refresh_interval_change(display, Some(tick));
+    for (side, address, latency, paced) in [
+        ("right", "sidebar", 40, true),
+        ("left", "toolbar", 24, true),
+        ("right", "toolbar", 450, false),
+    ] {
+        let browser = Browser::open(cx);
+        let visual = VisualTestContext::from_window(browser.handle.into(), cx);
+        visual.simulate_resize(gpui::size(px(1492.0), px(929.0)));
+        visual.simulate_scale_factor_change(1.5);
+        browser.act(
+            cx,
+            Action::UpdateSettings {
+                patch: SettingsPatch::new()
+                    .set("sidebarWidth", 230)
+                    .set("sidebarSide", side)
+                    .set("addressBar", address),
+                from_sync: false,
+            },
+        );
+        browser.host.set_native_views(
+            browser.active(),
+            Some(ardia_engine::NativeViewHandle(
+                0x4400_0900 as *mut std::ffi::c_void,
+            )),
+            None,
+        );
+        for ms in [latency, 8, latency] {
+            browser
+                .host
+                .set_resize_ack_latency(browser.active(), Some(Duration::from_millis(ms)));
+        }
+        let toggle = |cx: &mut TestAppContext| {
+            browser.act(
+                cx,
+                Action::ToggleSidebar {
+                    window: browser.window.clone(),
+                },
+            );
+        };
+        let draw = |cx: &mut TestAppContext| {
+            browser.redraw(cx);
+            let (width, visible, center, card) = browser
+                .handle
+                .update(cx, |_, window, _| {
+                    let scene = window.rendered_scene().flatten_groups();
+                    let page = scene.attached_native_views().next().expect("native page");
+                    let clip = page.bounds.intersect(&page.content_mask.bounds);
+                    let card = window.debug_bounds("page").expect("page");
+                    assert!(!page.is_transformed());
+                    assert_eq!(page.layout_size, page.bounds.size);
+                    assert!(
+                        (page.bounds.center().x.0 - clip.center().x.0).abs() <= 0.51,
+                        "{page:?}"
+                    );
+                    for (edge, expected) in
+                        [(clip.left(), card.left()), (clip.right(), card.right())]
+                    {
+                        assert!(
+                            (edge.0 - f32::from(expected) * window.scale_factor()).abs() <= 0.51,
+                            "{page:?} {card:?}"
+                        );
+                    }
+                    (
+                        page.layout_size.width.0,
+                        clip.size.width.0,
+                        page.bounds.center().x.0,
+                        card,
+                    )
+                })
+                .expect("open");
+            if width > visible + 20.0 {
+                let hit = |x| {
+                    cx.hit_test_native_view(browser.handle.into(), point(x, card.center().y))
+                        .is_some()
+                };
+                assert!(!hit(card.left() - px(3.0)) && !hit(card.right() + px(3.0)));
+                assert!(hit(card.left() + px(5.0)) && hit(card.right() - px(5.0)));
+            }
+            (width, visible, center)
+        };
+        let docked = draw(cx);
+        for expanding in [true, false] {
+            toggle(cx);
+            let mut frames = vec![draw(cx)];
+            for _ in 0..22 {
+                motion_clock::advance(tick);
+                frames.push(draw(cx));
+            }
+            let mut widths = frames.iter().map(|frame| frame.0).collect::<Vec<_>>();
+            widths.dedup();
+            let moving = frames
+                .windows(2)
+                .filter(|pair| pair[0].2 != pair[1].2)
+                .count();
+            assert!(moving >= 15 && widths.len() < moving, "{frames:?}");
+            for pair in frames.windows(2) {
+                let [a, b] = [pair[0], pair[1]];
+                assert!(if expanding { a.1 <= b.1 } else { a.1 >= b.1 });
+                let moves_right = expanding == (side == "right");
+                assert!(
+                    if moves_right { a.2 <= b.2 } else { a.2 >= b.2 },
+                    "{frames:?}"
+                );
+            }
+            if paced {
+                assert!((4..=10).contains(&widths.len()), "{widths:?}");
+                assert!((frames[19].0 - frames[22].0).abs() < 5.0, "{frames:?}");
+            } else {
+                assert_eq!(widths.len(), if expanding { 1 } else { 2 });
+            }
+        }
+        assert_eq!(draw(cx), docked);
+        assert_eq!(
+            sharing.take_one("sidebar_slides_paced_page_width"),
+            if paced { 2 } else { 0 }
+        );
+        toggle(cx);
+        motion_clock::advance(tick * 6);
+        let turning = draw(cx);
+        toggle(cx);
+        assert_eq!(draw(cx), turning);
+        motion_clock::advance(Duration::from_millis(200));
+        assert_eq!(draw(cx), docked);
+        let _ = sharing.taken();
+        browser
+            .handle
+            .update(cx, |_, window, _| window.remove_window())
+            .expect("open");
+    }
 }
 
 #[gpui::test]
@@ -707,7 +851,7 @@ fn dock_slide_holds_slow_split_panes_at_their_undocked_widths(cx: &mut TestAppCo
 
     toggle(cx);
     let mut frames = vec![widths(cx)];
-    for _ in 0..6 {
+    for _ in 0..5 {
         motion_clock::advance(Duration::from_millis(30));
         frames.push(widths(cx));
     }
@@ -720,7 +864,7 @@ fn dock_slide_holds_slow_split_panes_at_their_undocked_widths(cx: &mut TestAppCo
 
     toggle(cx);
     let mut frames = vec![widths(cx)];
-    for _ in 0..6 {
+    for _ in 0..5 {
         motion_clock::advance(Duration::from_millis(30));
         frames.push(widths(cx));
     }
@@ -733,7 +877,9 @@ fn dock_slide_holds_slow_split_panes_at_their_undocked_widths(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn the_arc_sidebar_shows_as_fast_as_it_hides_and_turns_back_mid_slide(cx: &mut TestAppContext) {
+fn both_sidebars_follow_the_dia_rise_in_each_direction_and_turn_back_mid_slide(
+    cx: &mut TestAppContext,
+) {
     use crate::sidebar::motion_clock;
     use ardia_state::model::EffectiveLayout;
     use ardia_state::settings::SettingsPatch;
@@ -814,41 +960,17 @@ fn the_arc_sidebar_shows_as_fast_as_it_hides_and_turns_back_mid_slide(cx: &mut T
         );
 
         toggle(cx);
-        let hide_mid = at(cx, 50);
-        assert!(
-            hide_mid > docked && hide_mid < hidden,
-            "{layout:?}: {hide_mid}"
-        );
-        let hide_done = at(cx, 50);
-        toggle(cx);
-        let show_mid = at(cx, 50);
-        assert!(
-            show_mid > docked && show_mid < hidden,
-            "{layout:?}: {show_mid}"
-        );
-        let show_done = at(cx, 50);
-        if layout == EffectiveLayout::ArcSidebar {
-            assert_eq!(
-                hide_done, hidden,
-                "{layout:?}: the hide isn't over at 100 ms"
-            );
-            assert_eq!(
-                show_done, docked,
-                "{layout:?}: the show isn't over at 100 ms"
-            );
-            let hide_progress = (hide_mid - docked) / (hidden - docked);
-            let show_progress = (hidden - show_mid) / (hidden - docked);
-            assert!(
-                (hide_progress - 0.875).abs() < 0.01 && (show_progress - 0.875).abs() < 0.01,
-                "{layout:?}: the show doesn't mirror the hide's ease-out: {hide_progress} vs {show_progress}"
-            );
-        } else {
-            assert!(hide_done < hidden && show_done > docked, "{layout:?}");
+        for (start, end) in [(docked, hidden), (hidden, docked)] {
+            for (dt, expected) in [(17, 0.09), (33, 0.49), (50, 0.90), (70, 1.0)] {
+                let progress = (at(cx, dt) - start) / (end - start);
+                assert!(
+                    (progress - expected).abs() < 0.016,
+                    "{layout:?}: {progress} vs {expected}"
+                );
+            }
+            assert_eq!(width(cx), end);
+            toggle(cx);
         }
-        motion_clock::advance(Duration::from_millis(400));
-        assert_eq!(width(cx), docked);
-
-        toggle(cx);
         let turned_at = at(cx, 30);
         assert!(
             turned_at > docked && turned_at < hidden,
@@ -861,14 +983,12 @@ fn the_arc_sidebar_shows_as_fast_as_it_hides_and_turns_back_mid_slide(cx: &mut T
             "{layout:?}: turning back mid-slide jumped"
         );
         let returning = at(cx, 20);
-        let arc = layout == EffectiveLayout::ArcSidebar;
         assert!(
-            returning >= docked && (returning < turned_at || !arc && returning <= turned_at),
+            returning >= docked && returning < turned_at,
             "{layout:?}: turning back didn't head straight home: {returning}"
         );
-        let settle = if arc { 80 } else { 180 };
         assert_eq!(
-            at(cx, settle),
+            at(cx, 80),
             docked,
             "{layout:?}: turning back overran its slide"
         );

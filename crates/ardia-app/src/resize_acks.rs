@@ -2,11 +2,12 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use ardia_engine::EngineTabId;
+use ardia_ui::host::ResizeHistory;
 
 const LONGEST_ACK: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Default)]
-pub struct ResizeAcks(HashMap<EngineTabId, Duration>);
+pub struct ResizeAcks(HashMap<EngineTabId, ResizeHistory>);
 
 impl ResizeAcks {
     pub fn note(&mut self, tab: EngineTabId, latency_ms: f64) {
@@ -14,10 +15,14 @@ impl ResizeAcks {
             return;
         }
         let latency = Duration::from_secs_f64((latency_ms / 1000.0).min(LONGEST_ACK.as_secs_f64()));
-        self.0.insert(tab, latency);
+        self.0.entry(tab).or_default().note(latency);
     }
 
     pub fn latest(&self, tab: EngineTabId) -> Option<Duration> {
+        self.history(tab).map(ResizeHistory::latest)
+    }
+
+    pub fn history(&self, tab: EngineTabId) -> Option<ResizeHistory> {
         self.0.get(&tab).copied()
     }
 

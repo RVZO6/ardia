@@ -5,7 +5,7 @@ use crate::window::layout::{
     ChromeLayout, LayoutInput, PEEK_OVERRUN, Rect, STRIP_PEEK_HEIGHT, WINDOW_CORNER_RADIUS,
     chrome_layout, strip_peek_rect,
 };
-use crate::window::motion::{Curve, DOCK_SLIDE_MS, dock_move, peek_move};
+use crate::window::motion::{Curve, SIDEBAR_SLIDE, STRIP_SLIDE, dock_move, peek_move};
 
 const LAYOUTS: [EffectiveLayout; 3] = [
     EffectiveLayout::ArcSidebar,
@@ -293,7 +293,7 @@ fn every_floating_card_reveals_through_strictly_monotonic_rects_never_a_jump() {
 }
 
 #[test]
-fn the_strip_and_sidebar_share_one_reveal_and_dock_motion() {
+fn the_strip_and_sidebar_share_the_reveal_but_dock_on_separate_curves() {
     assert_eq!(
         crate::sidebar::tab_strip::PEEK_IN,
         peek_move(true, false).0,
@@ -310,14 +310,17 @@ fn the_strip_and_sidebar_share_one_reveal_and_dock_motion() {
         assert!(strictly_rising(&samples), "{curve:?}: {samples:?}");
         assert_eq!((samples[0], samples[4]), (0.0, 1.0));
     }
-    let dock: Vec<f32> = STEPS.iter().map(|&t| Curve::DockSlide.apply(t)).collect();
-    assert!(strictly_rising(&dock), "{dock:?}");
-    for open in [true, false] {
-        assert_eq!(
-            dock_move(open, true, false, false),
-            crate::window::motion::DockMove::Slide,
-            "the classic strip docks with the sidebar's {DOCK_SLIDE_MS}ms slide"
-        );
+    for layout in LAYOUTS {
+        let (duration, curve) = dock_move(layout, true, false, 1.0);
+        let samples: Vec<f32> = STEPS.iter().map(|&t| curve.apply(t)).collect();
+        assert!(strictly_rising(&samples), "{layout:?}: {samples:?}");
+        if layout == EffectiveLayout::TopStrip {
+            assert_eq!((duration, curve), (STRIP_SLIDE, Curve::StripSlide));
+            assert_eq!(duration.as_millis(), 200);
+            assert!(samples[1] < 0.25 && (samples[2] - 0.5).abs() < 1e-4);
+        } else {
+            assert_eq!((duration, curve), (SIDEBAR_SLIDE, Curve::SidebarSlide));
+        }
     }
 }
 
