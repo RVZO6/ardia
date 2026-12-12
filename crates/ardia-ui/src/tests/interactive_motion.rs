@@ -369,9 +369,7 @@ fn dock_slide_holds_a_slow_page_at_one_width_and_resizes_it_once_at_the_end(
 }
 
 #[gpui::test]
-fn dock_slide_translates_a_busy_page_inside_the_live_clip_without_scaling_it(
-    cx: &mut TestAppContext,
-) {
+fn dock_slide_keeps_a_pending_page_paint_at_the_fixed_edge(cx: &mut TestAppContext) {
     use crate::sidebar::motion_clock;
     use ardia_state::settings::SettingsPatch;
     use std::time::Duration;
@@ -422,7 +420,7 @@ fn dock_slide_translates_a_busy_page_inside_the_live_clip_without_scaling_it(
         };
         let draw = |cx: &mut TestAppContext| {
             browser.redraw(cx);
-            let (width, visible, center, card) = browser
+            let (width, visible, card) = browser
                 .handle
                 .update(cx, |_, window, _| {
                     let scene = window.rendered_scene().flatten_groups();
@@ -431,9 +429,16 @@ fn dock_slide_translates_a_busy_page_inside_the_live_clip_without_scaling_it(
                     let card = window.debug_bounds("page").expect("page");
                     assert!(!page.is_transformed());
                     assert_eq!(page.layout_size, page.bounds.size);
+                    let fixed_edge = |bounds: gpui::Bounds<gpui::ScaledPixels>| {
+                        if side == "right" {
+                            bounds.left().0
+                        } else {
+                            bounds.right().0
+                        }
+                    };
                     assert!(
-                        (page.bounds.center().x.0 - clip.center().x.0).abs() <= 0.51,
-                        "{page:?}"
+                        (fixed_edge(page.bounds) - fixed_edge(clip)).abs() <= 0.51,
+                        "a delayed paint would slide away from the stationary edge: {page:?}"
                     );
                     for (edge, expected) in
                         [(clip.left(), card.left()), (clip.right(), card.right())]
@@ -443,12 +448,7 @@ fn dock_slide_translates_a_busy_page_inside_the_live_clip_without_scaling_it(
                             "{page:?} {card:?}"
                         );
                     }
-                    (
-                        page.layout_size.width.0,
-                        clip.size.width.0,
-                        page.bounds.center().x.0,
-                        card,
-                    )
+                    (page.layout_size.width.0, clip.size.width.0, card)
                 })
                 .expect("open");
             if width > visible + 20.0 {
@@ -459,7 +459,7 @@ fn dock_slide_translates_a_busy_page_inside_the_live_clip_without_scaling_it(
                 assert!(!hit(card.left() - px(3.0)) && !hit(card.right() + px(3.0)));
                 assert!(hit(card.left() + px(5.0)) && hit(card.right() - px(5.0)));
             }
-            (width, visible, center)
+            (width, visible)
         };
         let docked = draw(cx);
         for expanding in [true, false] {
@@ -473,15 +473,14 @@ fn dock_slide_translates_a_busy_page_inside_the_live_clip_without_scaling_it(
             widths.dedup();
             let moving = frames
                 .windows(2)
-                .filter(|pair| pair[0].2 != pair[1].2)
+                .filter(|pair| pair[0].1 != pair[1].1)
                 .count();
             assert!(moving >= 15 && widths.len() < moving, "{frames:?}");
             for pair in frames.windows(2) {
                 let [a, b] = [pair[0], pair[1]];
                 assert!(if expanding { a.1 <= b.1 } else { a.1 >= b.1 });
-                let moves_right = expanding == (side == "right");
                 assert!(
-                    if moves_right { a.2 <= b.2 } else { a.2 >= b.2 },
+                    if expanding { a.0 <= b.0 } else { a.0 >= b.0 },
                     "{frames:?}"
                 );
             }
