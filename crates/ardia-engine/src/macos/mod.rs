@@ -757,6 +757,24 @@ impl MacEngine {
         )
     }
 
+    fn request_cover(
+        &self,
+        tab: EngineTabId,
+        keep_shape: bool,
+        sidebar: bool,
+    ) -> Reply<Option<u64>> {
+        self.tab_async(
+            tab,
+            &json!({ "op": "coverPage", "keepShape": keep_shape, "sidebar": sidebar }),
+            |c| {
+                let reply = payload(c)?;
+                let covered: bool = field(&reply, "covered")?;
+                let cover: u64 = field(&reply, "cover")?;
+                Ok((covered && cover > 0).then_some(cover))
+            },
+        )
+    }
+
     fn tab_async<T: Send + 'static>(
         &self,
         tab: EngineTabId,
@@ -1444,17 +1462,12 @@ impl BrowserEngine for MacEngine {
         )
     }
 
+    fn cover_sidebar_page(&self, tab: EngineTabId) -> Reply<Option<u64>> {
+        self.request_cover(tab, false, true)
+    }
+
     fn cover_page(&self, tab: EngineTabId, keep_shape: bool) -> Reply<Option<u64>> {
-        self.tab_async(
-            tab,
-            &json!({ "op": "coverPage", "keepShape": keep_shape }),
-            |c| {
-                let reply = payload(c)?;
-                let covered: bool = field(&reply, "covered")?;
-                let cover: u64 = field(&reply, "cover")?;
-                Ok((covered && cover > 0).then_some(cover))
-            },
-        )
+        self.request_cover(tab, keep_shape, false)
     }
 
     fn uncover_page(&self, tab: EngineTabId, cover: u64, fade: bool) -> EngineResult<()> {

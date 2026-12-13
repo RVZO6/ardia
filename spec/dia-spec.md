@@ -398,6 +398,38 @@ Regular rows on the 37 pt pitch; the same for "+ New Tab" and ⌘T, and for the 
   first frame at the new size, correct input routing during motion, cancellation on navigation,
   resize and reversal, and verification with split views, toolbar controls and live video.
 
+#### Measuring the page handoff (macOS, 2026-12-13)
+
+- Track a page landmark separately from the moving clip. Provide one record per complete toggle to
+  `node scripts/benchmarks/desktop/sidebar-handoff.mjs traces.json`: `group` is the build name;
+  `time`, `edge` and `marker` are equal-length arrays of source timestamps (ms) and the two horizontal
+  positions (px). Include stable samples before input and after the **last** layout change, preserving
+  repeated recording frames. A fixed 450 ms crop missed a 77 px correction at 695 ms in one control.
+- Fit from the last sample before departure through arrival within 1 px of the final position. Do
+  not assign a perfect fit to a stationary or undersampled marker. Check the fitted count. Report
+  peak step, distance moved against the net direction, and maximum departure from a marker following
+  the edge proportionally over the **whole** trace, even when start and end positions coincide.
+- In a debug macOS build only, set `ARDIA_EXPERIMENTAL_SIDEBAR=1` in the hidden test instance to try
+  the compositor path for a single native HTTP(S) page with a right sidebar. Leave it unset for the
+  control. Capture the old page, resize once, and look for a Chromium surface copy at the new width.
+  Compare horizontal image features off the main thread and animate the residual translation when
+  lifting the cover. This reads rendered pixels, not a display presentation fence. Page images stay
+  in memory. A timeout releases the cover even if the page never supplies a matching frame.
+- Same debug binary, normal hidden recording fallback, 1492 × 929 window, 230 pt right sidebar,
+  three open/close pairs per site, 120 Hz recordings. Across X, YouTube, GitHub and Wikipedia, edge
+  holds in the 5–95% interval were 118/270 off and 0/176 on at distinct source times, but 204/356
+  and 110/286 at replay speed. Median source step error fell from 16.88 to 2.25 px. All 24
+  experimental toggles produced one viewport width change each. These are not foreground FPS.
+- On X, the NASA banner's median step error was 18.08 px off and 2.21 px on (replay: 17.74 and
+  8.64 px). Median peak steps were 77 and 24.5 px. GitHub's Code button improved from 39 to 20 px.
+  YouTube's avatar still reversed as the site's own rail rearranged. Wikipedia's heading moved away
+  and back where it should stay fixed; the two captures had different fundraising banners. Never
+  score a landmark at the same row without checking that it is still there.
+- Do not enable this by default. A single translation cannot align regions with different reflows.
+  Verify input against moving controls, switching tabs mid-slide, live video and unoccluded page
+  edges. Five reversals 30–200 ms apart returned to the correct width on a slow resize fixture;
+  that checks final geometry, not presentation during the reversal.
+
 #### Arc note: hiding the sidebar with the address bar in it (owner's Arc recording 2026-10-06)
 
 Arc, not Dia: what our Arc layout (Settings › address bar in the sidebar) does. The recording is a variable-rate 240 fps

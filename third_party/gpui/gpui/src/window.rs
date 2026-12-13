@@ -4016,6 +4016,11 @@ impl Window {
             .render_to_float_image(&self.rendered_frame.scene, scale)
     }
 
+    #[allow(missing_docs)]
+    pub fn edge_slide(&mut self, slide: crate::EdgeSlide) {
+        self.platform_window.set_edge_slide(slide);
+    }
+
     /// Borrows the most recently rendered frame's scene, so benchmarks can validate their
     /// output and report batch counts without cloning it.
     #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
