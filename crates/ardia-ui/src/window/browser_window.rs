@@ -77,6 +77,7 @@ pub const PROFILE_SLIDE: f32 = 24.0;
 pub const REMOVED_PIN_TITLE: &str = "Removed Pinned Tab";
 #[derive(Clone, Debug)]
 struct DockSlide {
+    last_draw: Instant,
     frame: Duration,
     held_counted: bool,
     paced_counted: bool,
@@ -1130,6 +1131,7 @@ impl BrowserWindowView {
                 .flatten();
             self.dock_slide =
                 (curve == Curve::SidebarSlide && !duration.is_zero()).then(|| DockSlide {
+                    last_draw: now,
                     frame: window
                         .refresh_interval(cx)
                         .filter(|frame| !frame.is_zero())
@@ -5435,6 +5437,10 @@ impl BrowserWindowView {
         let window_full = self.window_full_screen(window);
         let page_full = self.full_screen_page().is_some();
         let menu_bar_shown = self.menu_bar_shown(window, page_full);
+        if let Some(slide) = self.dock_slide.as_mut() {
+            self.dock.pace_dock(now, slide.last_draw, slide.frame);
+            slide.last_draw = now;
+        }
         let mut layout = self.compute_layout(window, now, menu_bar_shown);
         let (removed, kept_by_menu_bar) =
             self.remove_in_full_screen(window, page_full, menu_bar_shown);
@@ -5845,10 +5851,11 @@ impl BrowserWindowView {
         let p = self.look.p;
         let card = layout.card;
         let page = layout.page();
-        if !self.dock.running(now)
-            && let Some(slide) = self.slide_frames.take()
-        {
-            slide.finish();
+        if !self.dock.running(now) {
+            self.dock_slide = None;
+            if let Some(slide) = self.slide_frames.take() {
+                slide.finish();
+            }
         }
         let sidebar_toggle = layout.layout != EffectiveLayout::TopStrip && self.has_sidebar();
         let page_slots = PageSlots::collect(&self.host, &self.window_id, window, cx);

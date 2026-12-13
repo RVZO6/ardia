@@ -323,6 +323,20 @@ Regular rows on the 37 pt pitch; the same for "+ New Tab" and ⌘T, and for the 
   viewport width of 1279 and x = 257 at 1280. A one-pixel change could therefore move it by 64 px even
   with perfect frame pacing. Recheck the threshold as the site changes; never hardcode it in the browser.
 
+#### Checking missed refreshes
+
+- At a steady cadence follow the measured spring. Also exercise a 33 ms gap after the first 17 ms on a
+  120 Hz display. Sampling the spring by elapsed time alone moved the card by 40% of its travel in that
+  one draw. Pace the card and the native clip together, without restarting the spring or extending its
+  deadline. Check the remaining frames too: a smaller first jump is no win if the page snaps at the end.
+- With the same four sites and six toggles per site, the median largest observed edge step fell from 46.5
+  to 36.5 px in the matched layout (Dia: 29 px). On the 230 pt right-side case it fell from 68 to 45.5 px.
+  This measures the card, not page reflow. On the right, X's banner still jumped by a median 71 px.
+- Preserve the raw capture through complete settlement. Hidden Ardia filming uses the fallback display
+  link rather than the normal Metal display link. In a separate reproduction of a roughly one-second
+  pause near the endpoint, a main-thread sample showed the fallback waiting in `CAMetalLayer.nextDrawable`.
+  Do not infer foreground frame rate or exclude a stall just because the edge already reached 97%.
+
 #### Arc note: hiding the sidebar with the address bar in it (owner's Arc recording 2026-10-06)
 
 Arc, not Dia: what our Arc layout (Settings › address bar in the sidebar) does. The recording is a variable-rate 240 fps

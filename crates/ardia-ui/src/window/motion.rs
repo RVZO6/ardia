@@ -55,9 +55,10 @@ pub(crate) enum DockResize {
 impl DockResize {
     pub(crate) fn for_page(history: crate::host::ResizeHistory, frame: Duration) -> Self {
         let typical = history.typical();
-        if history.latest().max(typical) >= SIDEBAR_SLIDE {
+        let stalled = history.latest() >= SIDEBAR_SLIDE;
+        if typical >= SIDEBAR_SLIDE || (stalled && !history.is_full()) {
             Self::Hold
-        } else if typical > frame.saturating_mul(2) {
+        } else if stalled || typical > frame.saturating_mul(2) {
             Self::Paced(typical)
         } else {
             Self::Live
@@ -110,6 +111,7 @@ pub struct Motion {
     from: f32,
     to: f32,
     start: Option<Instant>,
+    progress_limit: f32,
     duration: Duration,
     curve: Curve,
 }
@@ -120,6 +122,7 @@ impl Motion {
             from: value,
             to: value,
             start: None,
+            progress_limit: 1.0,
             duration: Duration::ZERO,
             curve: Curve::Linear,
         }
@@ -130,15 +133,35 @@ impl Motion {
     }
 
     pub fn value(&self, now: Instant) -> f32 {
+        self.from + (self.to - self.from) * self.progress(now)
+    }
+
+    fn progress(&self, now: Instant) -> f32 {
         let Some(start) = self.start else {
-            return self.to;
+            return 1.0;
         };
         if self.duration.is_zero() {
-            return self.to;
+            return 1.0;
         }
         let elapsed = now.saturating_duration_since(start).as_secs_f32();
         let t = (elapsed / self.duration.as_secs_f32()).min(1.0);
-        self.from + (self.to - self.from) * self.curve.apply(t)
+        let progress = self.curve.apply(t);
+        if self.progress_limit < 1.0 {
+            let floor = t * t * (3.0 - 2.0 * t);
+            progress.min(self.progress_limit.max(floor))
+        } else {
+            progress
+        }
+    }
+
+    pub(crate) fn pace_dock(&mut self, now: Instant, previous: Instant, frame: Duration) {
+        if self.curve != Curve::SidebarSlide || !self.running(now) || now <= previous {
+            return;
+        }
+        const PEAK_SPRING_SPEED: f32 = 2.2;
+        let tick = (now - previous).min(frame);
+        let step = PEAK_SPRING_SPEED * tick.div_duration_f32(self.duration);
+        self.progress_limit = (self.progress(previous) + step).min(1.0);
     }
 
     pub fn ends_at(&self) -> Option<Instant> {
@@ -159,6 +182,7 @@ impl Motion {
         *self = Motion {
             from,
             to,
+            progress_limit: 1.0,
             start: (!duration.is_zero()).then_some(now),
             duration,
             curve,
@@ -246,7 +270,10 @@ mod tests {
         assert_eq!(DockResize::for_page(history, frame * 2), DockResize::Live);
         history.note(frame);
         assert_eq!(DockResize::for_page(history, frame), DockResize::Live);
-        history.note(Duration::from_millis(450));
+        let stall = Duration::from_millis(450);
+        history.note(stall);
+        assert_eq!(DockResize::for_page(history, frame), DockResize::Paced(lag));
+        history.note(stall);
         assert_eq!(DockResize::for_page(history, frame), DockResize::Hold);
     }
 

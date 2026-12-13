@@ -30,6 +30,10 @@ impl ResizeHistory {
         self.0[0]
     }
 
+    pub(crate) fn is_full(self) -> bool {
+        self.0.iter().all(|latency| !latency.is_zero())
+    }
+
     pub(crate) fn typical(self) -> Duration {
         let mut samples = self.0;
         samples.sort_unstable();

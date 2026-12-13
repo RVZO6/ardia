@@ -885,6 +885,9 @@ fn both_sidebars_follow_the_dia_rise_in_each_direction_and_turn_back_mid_slide(
     use std::time::Duration;
 
     let _clock = SteppedClock::start();
+    let display = cx.update(|cx| cx.primary_display().expect("display").id());
+    let tick = Duration::from_secs(1) / 120;
+    cx.simulate_display_refresh_interval_change(display, Some(tick));
     let layouts = [
         (
             "addressBar",
@@ -942,7 +945,13 @@ fn both_sidebars_follow_the_dia_rise_in_each_direction_and_turn_back_mid_slide(
             );
         };
         let at = |cx: &mut TestAppContext, ms: u64| {
-            motion_clock::advance(Duration::from_millis(ms));
+            let mut remaining = Duration::from_millis(ms);
+            while remaining > tick {
+                motion_clock::advance(tick);
+                width(cx);
+                remaining -= tick;
+            }
+            motion_clock::advance(remaining);
             width(cx)
         };
         let docked = width(cx);
@@ -968,6 +977,29 @@ fn both_sidebars_follow_the_dia_rise_in_each_direction_and_turn_back_mid_slide(
                 );
             }
             assert_eq!(width(cx), end);
+            toggle(cx);
+        }
+        for (start, end) in [(docked, hidden), (hidden, docked)] {
+            let before = at(cx, 17);
+            motion_clock::advance(Duration::from_millis(33));
+            let after = width(cx);
+            let step = (after - before) / (end - start);
+            assert!(
+                (0.07..0.14).contains(&step),
+                "{layout:?}: missed refresh jumped {step}"
+            );
+            let mut last = after;
+            for _ in 0..15 {
+                motion_clock::advance(Duration::from_millis(8));
+                let next = width(cx);
+                let step = (next - last) / (end - start);
+                assert!(
+                    (0.0..0.14).contains(&step),
+                    "{layout:?}: recovery jumped {step}"
+                );
+                last = next;
+            }
+            assert_eq!(last, end);
             toggle(cx);
         }
         let turned_at = at(cx, 30);
