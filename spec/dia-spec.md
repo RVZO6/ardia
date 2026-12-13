@@ -337,6 +337,30 @@ Regular rows on the 37 pt pitch; the same for "+ New Tab" and ⌘T, and for the 
   pause near the endpoint, a main-thread sample showed the fallback waiting in `CAMetalLayer.nextDrawable`.
   Do not infer foreground frame rate or exclude a stall just because the edge already reached 97%.
 
+#### Measuring micro-stutter, not just the largest jump
+
+- Compare the same crop and travel. For each toggle track the page boundary in pixels against the
+  source frame timestamps. Keep the first sample at or past 5% through the first at or past 95%,
+  inclusive. Check startup and full settlement separately. Keep raw video repeats for playback;
+  for this calculation skip repeats of the **same timestamp**, not new frames at the same position.
+  Use the actual elapsed time: a 120 Hz recording of a 144 Hz display can legitimately sample a
+  double step. Capture frames are observations, not a log of every presentation.
+- Run `node scripts/benchmarks/desktop/sidebar-cadence.mjs traces.json` on an array of records,
+  one per trimmed toggle: `{"group":"build A","time":[0,7,14,28,35,42,49],"px":[10,25,39,66,78,89,99]}`.
+  Time is in ms. Fit position against time with a cubic separately for each toggle. Take the RMS
+  of the differences between actual and fitted steps, then the median across toggles. Count zero-pixel
+  steps over all distinct intervals too. The fit allows acceleration and braking without assuming
+  Dia's spring. Inspect sample gaps, the plotted paths and landmark motion alongside these numbers.
+- On the matched four-site set above (24 toggles per build), median step error fell from 13.22 to
+  9.50 px with the step limit, versus 1.02 px for Dia. Stationary intervals did **not** improve:
+  71/263 before, 81/288 after, 0/237 for Dia. These are hidden Ardia versus visible Dia captures.
+- Check two independent failure modes. On X and GitHub the page landmark moved by more than 3 px
+  during 26 of 42 stationary edge intervals in the paced build. In a hidden diagnostic build selecting
+  the Metal frame source without a second video encoder, resizing only at the destination stopped the
+  repeated X banner corrections. It did not fix the edge: across X and YouTube, 39/124 intervals were
+  stationary with one resize versus 31/111 with ordinary resizing. A change to Chromium sizing alone
+  is not sufficient evidence of smooth motion.
+
 #### Arc note: hiding the sidebar with the address bar in it (owner's Arc recording 2026-10-06)
 
 Arc, not Dia: what our Arc layout (Settings › address bar in the sidebar) does. The recording is a variable-rate 240 fps
