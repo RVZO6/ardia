@@ -54,10 +54,16 @@ export function sidebarCadence({ time, px }) {
 export function summarizeCadence(traces) {
   if (!traces.length) throw new Error("No toggles to measure");
   const rows = traces.map(sidebarCadence);
+  const playback = traces.map(({ px }) => sidebarCadence({ time: px.map((_, i) => i), px }));
+  const playbackIntervals = playback.reduce((total, row) => total + row.intervals, 0);
   const sum = (key) => rows.reduce((total, row) => total + row[key], 0);
   return {
     toggles: rows.length,
     intervals: sum("intervals"),
+    playbackIntervals,
+    repeatedSamples: playbackIntervals - sum("intervals"),
+    playbackHolds: playback.reduce((total, row) => total + row.holds, 0),
+    medianPlaybackStepErrorPx: median(playback.map((r) => r.stepErrorPx)),
     holds: sum("holds"),
     medianPositionErrorPx: median(rows.map((r) => r.positionErrorPx)),
     medianStepErrorPx: median(rows.map((r) => r.stepErrorPx)),

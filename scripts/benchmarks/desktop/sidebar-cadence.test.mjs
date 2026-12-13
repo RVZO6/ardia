@@ -39,3 +39,24 @@ test("invalid or undersampled slides cannot report perfect motion", () => {
   assert.throws(() => sidebarCadence({ time: time.slice(0, 5), px: smooth.px.slice(0, 5) }));
   assert.throws(() => summarizeCadence([]));
 });
+
+test("a smooth source can still look uneven in a constant-rate replay", () => {
+  const sequence = [0, 1, 1, 3, 4, 4, 6, 7, 8, 9, 10, 10, 12];
+  const trace = { time: sequence.map((i) => i * 8), px: sequence.map((i) => i * 10) };
+  const summary = summarizeCadence([trace]);
+  assert.equal(summary.holds, 0);
+  assert.equal(summary.intervals, 9);
+  assert.equal(summary.repeatedSamples, 3);
+  assert.equal(summary.playbackIntervals, 12);
+  assert.equal(summary.playbackHolds, 3);
+  assert.ok(summary.medianStepErrorPx < 1e-9);
+  assert.ok(summary.medianPlaybackStepErrorPx > 5);
+});
+
+test("playback holds include both source holds and repeated samples", () => {
+  const trace = { time: [0, 1, 1, 2, 3, 4, 5, 6], px: [0, 1, 1, 1, 3, 4, 5, 6] };
+  const summary = summarizeCadence([trace, trace]);
+  assert.equal(summary.holds, 2);
+  assert.equal(summary.repeatedSamples, 2);
+  assert.equal(summary.playbackHolds, 4);
+});

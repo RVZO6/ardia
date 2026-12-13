@@ -361,6 +361,43 @@ Regular rows on the 37 pt pitch; the same for "+ New Tab" and ⌘T, and for the 
   stationary with one resize versus 31/111 with ordinary resizing. A change to Chromium sizing alone
   is not sufficient evidence of smooth motion.
 
+#### Core Animation docking experiment (macOS, 2026-12-12)
+
+- Keep one entry per **recording** frame in each input trace. Repeat the original source timestamp
+  and position when the sampler saw no new frame. The cadence tool fits distinct source times as
+  before, and separately fits positions against consecutive frame numbers for constant-rate replay.
+  A source hold is a new timestamp with no movement. A replay hold can also be a repeated sample.
+  The latter is visible in slow motion, but cannot by itself identify a missed display refresh.
+  A trace stripped of duplicates cannot recover them. Keep both the source times and the original film.
+- Tested the same 170 ms spring, sampled into 33 keyframes once per transition, on the GPUI Metal
+  layer and the page container's position and bounds. Render chrome docked; keep a stationary slice
+  of the toolbar at the opposite end, otherwise that end travels too. Resize Chromium once to the
+  destination and let Core Animation translate the native clip. Request a wake at the end rather
+  than GPUI frames for each spring sample. Do not stretch page pixels.
+- Matched left layout, same four pages, three open/close pairs each, 120 Hz individual-window
+  recordings. Both Ardia builds used the Metal frame source without the extra hidden encoder.
+  The prototype had 0/247 source holds and 1.81 px median step error, versus 74/239 and 10.35 px
+  in the paced control and 0/237 and 1.02 px in Dia. On X and GitHub the landmark changed offset
+  relative to the card once per toggle. Including sampler repeats, replay holds were 52/299 versus
+  146/311 and 30/267 respectively; median replay step error was 9.33 versus 12.92 and 4.77 px.
+  The source fit alone overstates the improvement. Ardia was hidden; Dia was visible.
+- The 230 pt right layout needs a separate test. Applying a half-travel translation to the new width
+  while the old frame was still displayed moved the X banner the wrong way. Waiting for an unscaled,
+  centered page cover before starting motion increased median input-to-first-movement to 73 ms on X
+  (paced: 39 ms). Starting with the old width and resizing under the cover brought it back to 37.5 ms.
+  An overlapping handoff showed double text. Clearing the cover immediately eliminated that artifact
+  in the inspected frames, but left a median 70.5 px peak banner step versus 71 px in the control.
+  A fixed delay is not proof of a presented frame.
+- With the normal hidden recording fallback on both right-side builds, source holds fell from 86/284
+  to 0/176, yet replay holds were 120/318 versus 115/291. With the Metal diagnostic the right-side
+  prototype had 61/298 replay holds. Do not translate any of these counts into foreground FPS. For
+  light pages check the boundary against actual sidebar pixels: a dark filler strip and the scrollbar
+  can both confound a first-bright-column detector. These right-side counts use the first column
+  outside the sidebar shade range on Wikipedia, including the strip.
+- Treat this as an experiment, not a shipping path. Require a content handoff synchronized with the
+  first frame at the new size, correct input routing during motion, cancellation on navigation,
+  resize and reversal, and verification with split views, toolbar controls and live video.
+
 #### Arc note: hiding the sidebar with the address bar in it (owner's Arc recording 2026-10-06)
 
 Arc, not Dia: what our Arc layout (Settings › address bar in the sidebar) does. The recording is a variable-rate 240 fps
