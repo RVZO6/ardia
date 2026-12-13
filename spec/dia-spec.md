@@ -294,12 +294,34 @@ Regular rows on the 37 pt pitch; the same for "+ New Tab" and ⌘T, and for the 
   The card goes from 6 pt to 6 pt (left and right edges of the page area measured the same way: 6 and 6), top 6; its
   toolbar is the shown state's, starting at the card's edge (toggle 27, back 61, forward 97, reload 131, host 160).
 - Motion: the sidebar, its top row with the traffic lights and the card's left edge move together; the card's right
-  edge and everything anchored to it (extension buttons, Chat) stay. The page is resized as it goes (a centred
-  element moves by half the travel, with Chrome's usual lag of a frame or two). The lights slide out with the sidebar
-  and are clipped by the window's edge.
+  edge and everything anchored to it (extension buttons, Chat) stay. The settled position of a centred
+  element changes by half the travel. That does not imply live layout at every intermediate width (see below).
+  The lights slide out with the sidebar and are clipped by the window's edge.
 - Curve: the card's left edge traced through two hides and one show, one spring both ways: response 0.215 s, damping
   ratio 0.79 (rms 2.4 % of the travel hiding, 3.2 % showing; the recorder delivered frames 17–33 ms apart, so ±1
   frame). 90 % of the travel in 100 ms, a 1–2 pt overshoot at ~0.15 s, at rest by ~0.27 s.
+
+#### Page motion during docking (Dia 1.60.1, build 92169, 2026-12-12)
+
+- Matched 1492 × 929 pt dark windows, left sidebar 190 pt, 6 pt frame, address in toolbar. Three opens and
+  three closes per page, signed out: X and YouTube (NASA profile and Videos), GitHub (torvalds/linux) and
+  Wikipedia (International Space Station). Sample the individual window at 120 Hz, preserving repeated frames.
+  Align to the first visible edge movement, not the shortcut or the app's resize acknowledgement.
+- Track the left edge of the page and subtract it from the x position of a page landmark. On X, the banner's
+  left edge went from 349 to 257 pt relative to the page, or the reverse, in one visible step in each Dia
+  transition. The same was true of GitHub's Code button (right edge, 1027 to 935 pt). The page then travelled
+  with the card. The scrollbar could sit inside the card with a temporary strip of page background beyond it.
+  This is consistent with laying out at the destination width and translating the result, not proof of Dia's
+  internal resize calls. YouTube's own layout also moves during the transition.
+- On the same X page, Ardia's paced/live implementation showed 5–10 changes greater than 3 pt in the
+  banner's position relative to the card per transition. The edge itself also paused between larger steps.
+  Measure the edge and the content separately: forcing a single resize alone can trade many corrections for
+  one large jump, especially with the sidebar on the right where the page origin does not move. A local
+  single-resize experiment moved the X banner by 166 pt in a single frame with that layout.
+- Keep a breakpoint-crossing case alongside the matched case. With a 230 pt right sidebar and 9 pt frame,
+  the same window took X from 1474 to 1253 CSS px. On this profile the banner started at x = 193 at a
+  viewport width of 1279 and x = 257 at 1280. A one-pixel change could therefore move it by 64 px even
+  with perfect frame pacing. Recheck the threshold as the site changes; never hardcode it in the browser.
 
 #### Arc note: hiding the sidebar with the address bar in it (owner's Arc recording 2026-10-06)
 
