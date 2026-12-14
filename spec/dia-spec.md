@@ -349,6 +349,34 @@ responsive breakpoint on X, and a late grid change on YouTube. A smooth edge doe
 page. Translating a centered screenshot moved fixed content; waiting for a new frame before aligning
 it delayed the feed. Keep this off by default until both the edge and the page pass.
 
+#### Separating sidebar motion from page layout
+
+Open the [viewport probe](../scripts/benchmarks/desktop/sidebar-viewport.html) at 100% zoom.
+Use a 2528 CSS px viewport with the left dock closed and 2344 px with it open. Repeat with
+`?busy=1` to spend 24 ms in each resize handler. Record three opens and three closes per condition
+at 120 fps. Align on the first edge displacement over 2 px, not on the shortcut.
+
+The magenta strip contains three 12-bit fields, low bit first, white for one: inner width, animation
+frame number and resize count, all modulo 4096. Each cell is 12 CSS px wide after a 12 px margin.
+Compare these to `window.viewportTrace` rows (event, milliseconds, width, frame, resize count).
+A resize event is not proof the corresponding frame was displayed. Collapse repeated capture
+timestamps, not repeated page frames: the edge can move while the page still shows an older width.
+
+Track the green center independently of the yellow breakpoint marker. Sum motion opposite to the
+toggle direction, including settling, and take the median across the six toggles. On macOS, stock
+Ardia (b688647fae, address in sidebar) showed 28 px of reverse travel on the light page versus
+4 px in Dia, and 77 versus 52.5 px with the busy handler. Dia reported 16–17 resizes per light
+toggle and five per busy toggle. This shows live resizing on this fixture, not how Dia schedules
+its frames internally. A second stock run measured 50 and 71 px respectively, so interleave
+controls and do not treat a small difference as a win.
+
+Moving the native child resize before Metal drawable acquisition did not improve pacing in a
+separate matched run. To check this, fit the start of the stock 100 ms cubic ease-out to the
+left edge, then predict half that displacement for the center. Take the RMS error of successive
+center steps over intervals where the prediction, edge or center moved. Median error rose from
+20.4 to 22.3 px on the light page and from 22.8 to 26.3 px on the busy page. Do not apply
+Ardia's curve to Dia.
+
 #### Arc note: Clear above the unpinned tabs (Arc's bundle and a user's screenshot, 2026-10-16)
 
 Arc, not Dia. From Arc's binary: the divider is `UnpinnedSectionDividerCellView` (a border view, a down-arrow image,

@@ -1,0 +1,57 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Sidebar viewport probe</title>
+<style>
+  body { margin:0; background:#101825; color:#edf3fa; font:18px system-ui; overflow:hidden }
+  header { margin:40px 64px; width:580px }
+  h1 { margin:0 0 12px; font-size:31px }
+  p { color:#aebed4; line-height:1.5 }
+  output { display:block; font:22px monospace }
+  canvas { margin-top:16px; display:block }
+  i { position:fixed; top:330px; bottom:40px; width:12px }
+  #left { left:48px; background:#ff405b }
+  #middle { left:calc(50% - 6px); background:#24f39c }
+  #right { right:48px; background:#38bfff }
+  #responsive { left:32%; background:#ffcb33 }
+  @media (max-width:1380px), (min-width:2000px) and (max-width:2436px) { #responsive { left:22% } }
+</style>
+<header>
+  <h1>Sidebar viewport probe</h1>
+  <p>Toggle the sidebar. Red and blue are fixed to opposite edges, green marks the center, and yellow changes columns at 1380 or 2436 CSS pixels. The strip encodes viewport width, frame and resize count, least significant bit first.</p>
+  <output></output>
+  <canvas width="456" height="32"></canvas>
+</header>
+<i id="left"></i><i id="responsive"></i><i id="middle"></i><i id="right"></i>
+<script>
+  const work = new URLSearchParams(location.search).get('busy') === '1' ? 24 : 0;
+  const trace = window.viewportTrace = [];
+  const out = document.querySelector('output');
+  const ctx = document.querySelector('canvas').getContext('2d');
+  let frame = 0;
+  let changes = 0;
+  function sample(kind) {
+    trace.push([kind, performance.now(), innerWidth, frame, changes]);
+    if (trace.length > 1800) trace.splice(0, 600);
+  }
+  function paint() {
+    frame++;
+    sample('frame');
+    out.value = innerWidth + ' px   /   frame ' + frame + '   /   resizes ' + changes + '   /   ' + work + ' ms';
+    ctx.fillStyle = '#f0f';
+    ctx.fillRect(0, 0, 456, 32);
+    for (const [index, value] of [innerWidth, frame, changes].entries()) {
+      for (let bit = 0; bit < 12; bit++) {
+        ctx.fillStyle = (value >> bit) & 1 ? '#fff' : '#000';
+        ctx.fillRect(12 + 144 * index + bit * 12, 0, 12, 32);
+      }
+    }
+    requestAnimationFrame(paint);
+  }
+  addEventListener('resize', () => {
+    changes++;
+    sample('resize');
+    const end = performance.now() + work;
+    while (performance.now() < end) {}
+  });
+  requestAnimationFrame(paint);
+</script>
