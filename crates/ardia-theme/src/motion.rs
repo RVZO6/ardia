@@ -3,7 +3,7 @@ use std::time::Duration;
 
 pub const PEEK_IN_MS: u64 = 150;
 pub const ARC_PEEK_OUT_MS: u64 = 150;
-pub const ARC_DOCK_MS: u64 = 100;
+pub const ARC_DOCK_MS: u64 = 175;
 pub const HOVER_CARD_FADE_MS: u64 = 100;
 pub const HOVER_CARD_DELAY_MS: u64 = 800;
 pub const HOVER_CARD_LEAVE_TOWARD_MS: u64 = 160;

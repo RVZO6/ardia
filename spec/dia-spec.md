@@ -327,12 +327,21 @@ screen capture (frames 8–33 ms apart, most 17), so timings are ±1 frame. Edge
   can't land a frame apart.
 - Docking from the peek (its sidebar button): instant. The panel becomes the docked sidebar and the page is laid out
   narrower in one frame (a 2 pt settle over three frames after).
-- Hiding the docked sidebar (its button): the sidebar and the card's left edge slide out together, the page laid out at
-  every step, much quicker than Dia: ease-out cubic, 100 ms (two hides, rms 1.3 %; Dia's spring misses it by 10 %).
-- Showing from hidden without the peek (⌘S) isn't in the recording: ours mirrors the hide, ease-out cubic over 100 ms
-  (#3586, 2026-12-09: it was the toolbar layout's 200 ms ease-in-out, so the same key took twice as long one way).
-- Ours (`ardia_theme::motion`: `PEEK_IN_MS`, `ARC_PEEK_OUT_MS`, `ARC_DOCK_MS`; the legacy `dockMotion.test.mjs` holds
-  the traced points), behind `sidebarSlide`.
+- In the Arc recording the docked sidebar and card moved together on a 100 ms cubic ease-out. That
+  curve starts at its fastest: after 17 ms it has already travelled 43%. With the address bar in
+  the sidebar or minimalism enabled, Ardia uses the rising part of Dia's spring for both directions
+  instead, normalized to land without overshoot at 175 ms. On a steady display the card has travelled
+  about 10% at 17 ms, 49% at 50 ms and 89% at 100 ms. Keep the 100 ms slow-page cutoff independent
+  of animation duration. Do not change the address-in-toolbar or top-strip full-slide timing.
+- Check a delayed frame as well as regular ticks. After drawing at 17 ms, skip to 50 ms; do not
+  spend the whole skipped distance in one draw. Limit catch-up to a refresh of peak travel, with a
+  smooth progression toward the deadline so a series of missed frames cannot leave a snap at the end.
+  Interrupt between draws and check that a vertical sidebar reverses from the last laid-out card,
+  not where the clock predicts an unseen frame would have been. A shorter return uses the square
+  root of the remaining distance fraction to keep initial acceleration comparable.
+- Record the card edge separately from page content. On responsive pages a breakpoint can move an
+  element even when the card travels smoothly. Include both a centered landmark and one fixed to the
+  opposite edge. Keep the real page live; a translation of the whole page can move fixed content.
 
 #### Arc note: Clear above the unpinned tabs (Arc's bundle and a user's screenshot, 2026-10-16)
 

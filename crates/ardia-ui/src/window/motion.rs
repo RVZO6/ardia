@@ -1,7 +1,8 @@
 use std::time::{Duration, Instant};
 
 use ardia_theme::motion::{
-    ARC_PEEK_OUT_MS, CubicBezier, PEEK_IN_MS, ease_in_out_cubic, ease_out_cubic,
+    ARC_DOCK_MS, ARC_PEEK_OUT_MS, CubicBezier, PEEK_IN_MS, Spring, ease_in_out_cubic,
+    ease_out_cubic,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,6 +12,7 @@ pub enum Curve {
     EaseInQuad,
     EaseInOutQuad,
     DockSlide,
+    SidebarSpring,
     Linear,
 }
 
@@ -43,6 +45,88 @@ pub fn dock_move(open: bool, animated: bool, arc: bool, peek_out: bool) -> DockM
     }
 }
 
+pub(super) struct DockSlide {
+    pub(super) resize_budget: Duration,
+    pub(super) held_counted: bool,
+    pub(super) decided: Option<(Vec<ardia_state::TabId>, bool)>,
+    frame: Duration,
+    last_draw: Instant,
+    position: f32,
+}
+
+impl DockSlide {
+    pub(super) fn begin(
+        motion: &mut Motion,
+        previous: Option<Self>,
+        target: f32,
+        movement: DockMove,
+        frame: Option<Duration>,
+        now: Instant,
+    ) -> Option<Self> {
+        const ARC_LIVE_RESIZE_BUDGET: Duration = Duration::from_millis(100);
+        let (millis, curve, resize_budget) = match movement {
+            DockMove::Jump => {
+                motion.snap(target);
+                return None;
+            }
+            DockMove::ArcDock => (ARC_DOCK_MS, Curve::SidebarSpring, ARC_LIVE_RESIZE_BUDGET),
+            DockMove::Slide => (
+                DOCK_SLIDE_MS,
+                Curve::DockSlide,
+                Duration::from_millis(DOCK_SLIDE_MS),
+            ),
+        };
+        let full = Duration::from_millis(millis);
+        let mut duration = full;
+        if motion.running(now)
+            && let Some(previous) = previous
+        {
+            motion.snap(previous.position);
+            duration = full.mul_f32((target - previous.position).abs().sqrt());
+        }
+        let position = motion.value(now);
+        motion.go(target, duration, curve, now);
+        motion.running(now).then_some(Self {
+            resize_budget,
+            held_counted: false,
+            decided: None,
+            frame: frame
+                .filter(|d| !d.is_zero())
+                .unwrap_or(Duration::from_secs(1) / 60),
+            last_draw: now,
+            position,
+        })
+    }
+
+    pub(super) fn sample(&mut self, motion: &Motion, now: Instant) -> f32 {
+        const PEAK_TRAVEL_PER_DURATION: f32 = 2.2;
+        let mut position = motion.value(now);
+        if motion.curve == Curve::SidebarSpring
+            && motion.running(now)
+            && let Some(start) = motion.start
+        {
+            let t = now
+                .saturating_duration_since(start)
+                .div_duration_f32(motion.duration);
+            let tick = now
+                .saturating_duration_since(self.last_draw)
+                .min(self.frame);
+            let travel = motion.to - motion.from;
+            let max_step =
+                PEAK_TRAVEL_PER_DURATION * tick.div_duration_f32(motion.duration) * travel.abs();
+            let floor = motion.from + travel * t * t * (3.0 - 2.0 * t);
+            position = if travel > 0.0 {
+                position.min(self.position + max_step).max(floor)
+            } else {
+                position.max(self.position - max_step).min(floor)
+            };
+        }
+        self.last_draw = now;
+        self.position = position;
+        position
+    }
+}
+
 impl Curve {
     pub fn apply(self, t: f32) -> f32 {
         let t = t.clamp(0.0, 1.0);
@@ -56,6 +140,11 @@ impl Curve {
                 } else {
                     1.0 - (-2.0 * t + 2.0).powi(2) / 2.0
                 }
+            }
+            Curve::SidebarSpring => {
+                let spring = Spring::SIDEBAR_SHOW;
+                let peak = spring.response / (2.0 * (1.0 - spring.damping_ratio.powi(2)).sqrt());
+                (spring.value(f64::from(t) * peak, 0.0) / spring.value(peak, 0.0)) as f32
             }
             Curve::DockSlide => CubicBezier::EASE_IN_OUT.ease(f64::from(t)) as f32,
             Curve::Linear => t,
@@ -178,6 +267,43 @@ mod tests {
         assert_eq!(dock_move(true, true, false, false), DockMove::Slide);
         assert!((Curve::DockSlide.apply(0.5) - 0.5).abs() < 1e-4);
         assert!(Curve::DockSlide.apply(0.25) < 0.25);
+    }
+
+    #[test]
+    fn sidebar_rise_tracks_the_measured_spring_and_settles_without_overshoot() {
+        let start = Instant::now();
+        for hz in [60, 120, 144] {
+            let mut motion = Motion::rest(0.0);
+            let tick = Duration::from_secs(1) / hz;
+            let mut slide =
+                DockSlide::begin(&mut motion, None, 1.0, DockMove::ArcDock, Some(tick), start)
+                    .unwrap();
+            assert_eq!(slide.resize_budget, Duration::from_millis(100));
+            let mut previous = 0.0;
+            for i in 0..=hz / 5 {
+                let now = start + tick * i;
+                let position = slide.sample(&motion, now);
+                assert!((previous..=1.0).contains(&position));
+                assert!((position - motion.value(now)).abs() < 0.001);
+                assert_eq!(slide.sample(&motion, now), position);
+                previous = position;
+            }
+            assert_eq!(previous, 1.0);
+            for (ms, expected) in [(17, 0.10), (50, 0.49), (100, 0.89), (175, 1.0)] {
+                let actual = motion.value(start + Duration::from_millis(ms));
+                assert!((actual - expected).abs() < 0.015, "{ms}ms: {actual}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_reversal_before_the_first_frame_does_not_start_an_empty_slide() {
+        let start = Instant::now();
+        let mut motion = Motion::rest(0.0);
+        let slide = DockSlide::begin(&mut motion, None, 1.0, DockMove::ArcDock, None, start);
+        let now = start + Duration::from_millis(4);
+        assert!(DockSlide::begin(&mut motion, slide, 0.0, DockMove::ArcDock, None, now).is_none());
+        assert_eq!(motion, Motion::rest(0.0));
     }
 
     #[test]

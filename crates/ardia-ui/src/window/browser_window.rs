@@ -13,7 +13,6 @@ use ardia_state::{
     Action, BrowserState, GroupId, Interest, NewTab, ProfileId, TabId, Topics, WindowId,
 };
 use ardia_theme::FieldSurface;
-use ardia_theme::motion::ARC_DOCK_MS;
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, Focusable, IntoElement, MouseButton, NativeView,
     ParentElement, Render, SharedString, Styled, Subscription, Task, Window, deferred, div,
@@ -51,7 +50,7 @@ use crate::store_link::{StoreChange, StoreLink};
 use crate::window::backdrop::BackdropDriver;
 use crate::window::chrome::{Chrome, ChromeUi};
 use crate::window::layout::{ChromeLayout, LayoutInput, Rect, chrome_layout};
-use crate::window::motion::{Curve, DOCK_SLIDE_MS, DockMove, Motion, dock_move};
+use crate::window::motion::{Curve, DockSlide, Motion, dock_move};
 use crate::window::native_views::NativeViews;
 use crate::window::page_full_screen::entry_kind;
 use crate::window::page_overlays::{OverlayInput, PaneOverlayMsg, PaneOverlays, shows_empty_card};
@@ -82,13 +81,6 @@ impl Destination {
 }
 pub const PROFILE_SLIDE: f32 = 24.0;
 pub const REMOVED_PIN_TITLE: &str = "Removed Pinned Tab";
-#[derive(Clone, Debug)]
-struct DockSlide {
-    duration: Duration,
-    held_counted: bool,
-    decided: Option<(Vec<TabId>, bool)>,
-}
-
 pub const PAGE_FOCUS_RESTORE_WINDOW: Duration = Duration::from_secs(1);
 pub const PAGE_FOCUS_RETRY: Duration = Duration::from_millis(50);
 const GLOW_END_SLACK: Duration = Duration::from_millis(50);
@@ -1148,28 +1140,28 @@ impl BrowserWindowView {
             let lands_from_strip_peek = shown
                 && layout == EffectiveLayout::TopStrip
                 && crate::sidebar::tab_strip::with_peek(&self.window_id, |peek| peek.out);
-            let (duration, curve) = match dock_move(
+            let movement = dock_move(
                 shown,
                 !self.reduce_motion(cx) && !lands_from_strip_peek,
                 arc,
                 self.peek.target() > 0.5,
-            ) {
-                DockMove::Jump => (Duration::ZERO, Curve::Linear),
-                DockMove::ArcDock => (Duration::from_millis(ARC_DOCK_MS), Curve::EaseOut),
-                DockMove::Slide => (Duration::from_millis(DOCK_SLIDE_MS), Curve::DockSlide),
-            };
-            let slowest_ack = (!duration.is_zero())
-                .then(|| self.slowest_resize_ack())
-                .flatten();
-            self.dock_slide = (!duration.is_zero()).then_some(DockSlide {
-                duration,
-                held_counted: false,
-                decided: None,
-            });
-            if !duration.is_zero() {
+            );
+            let previous = self
+                .dock_slide
+                .take()
+                .filter(|_| layout != EffectiveLayout::TopStrip);
+            self.dock_slide = DockSlide::begin(
+                &mut self.dock,
+                previous,
+                target,
+                movement,
+                window.refresh_interval(cx),
+                now,
+            );
+            if self.dock_slide.is_some() {
                 window.hold_interactive_motion();
                 ardia_telemetry::counts::count("sidebar_slides");
-                if let Some(ack) = slowest_ack {
+                if let Some(ack) = self.slowest_resize_ack() {
                     ardia_telemetry::perf::sample(
                         "sidebar_slide_page_resize_ack",
                         ack.as_secs_f64() * 1000.0,
@@ -1186,7 +1178,6 @@ impl BrowserWindowView {
                     window.window_handle().window_id().as_u64(),
                 );
             }
-            self.dock.go(target, duration, curve, now);
             self.sidebar_dock_changed(shown);
             if shown {
                 self.peek.snap(0.0);
@@ -4449,7 +4440,10 @@ impl BrowserWindowView {
             inset: self.inset(window, menu_bar_shown),
             sidebar_width,
             trailing: self.state.sidebar_side(id) == SidebarSide::Right,
-            dock: self.dock.value(now),
+            dock: self.dock_slide.as_mut().map_or_else(
+                || self.dock.value(now),
+                |slide| slide.sample(&self.dock, now),
+            ),
             peek: self.peek.value(now),
             compact: self.state.settings.compact_toolbar,
             full_screen: self.window_full_screen(window),
@@ -4676,7 +4670,7 @@ impl BrowserWindowView {
         }
         let held = self
             .slowest_resize_ack()
-            .is_some_and(|ack| ack > slide.duration);
+            .is_some_and(|ack| ack > slide.resize_budget);
         let Some(slide) = self.dock_slide.as_mut() else {
             return false;
         };
@@ -5945,10 +5939,11 @@ impl BrowserWindowView {
         let p = self.look.p;
         let card = layout.card;
         let page = layout.page();
-        if !self.dock.running(now)
-            && let Some(slide) = self.slide_frames.take()
-        {
-            slide.finish();
+        if !self.dock.running(now) {
+            self.dock_slide = None;
+            if let Some(slide) = self.slide_frames.take() {
+                slide.finish();
+            }
         }
         let sidebar_toggle = layout.layout != EffectiveLayout::TopStrip && self.has_sidebar();
         let page_slots = PageSlots::collect(&self.host, &self.window_id, window, cx);

@@ -739,7 +739,7 @@ fn dock_slide_holds_slow_split_panes_at_their_undocked_widths(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn the_arc_sidebar_shows_as_fast_as_it_hides_and_turns_back_mid_slide(cx: &mut TestAppContext) {
+fn vertical_docking_limits_catch_up_and_reverses_from_the_drawn_page(cx: &mut TestAppContext) {
     use crate::sidebar::motion_clock;
     use ardia_state::model::EffectiveLayout;
     use ardia_state::settings::SettingsPatch;
@@ -822,65 +822,53 @@ fn the_arc_sidebar_shows_as_fast_as_it_hides_and_turns_back_mid_slide(cx: &mut T
             "{layout:?}: the sidebar didn't come back"
         );
 
-        toggle(cx);
-        let hide_mid = at(cx, 50);
-        assert!(
-            hide_mid > docked && hide_mid < hidden,
-            "{layout:?}: {hide_mid}"
-        );
-        let hide_done = at(cx, 50);
-        toggle(cx);
-        let show_mid = at(cx, 50);
-        assert!(
-            show_mid > docked && show_mid < hidden,
-            "{layout:?}: {show_mid}"
-        );
-        let show_done = at(cx, 50);
-        if layout == EffectiveLayout::ArcSidebar {
-            assert_eq!(
-                hide_done, hidden,
-                "{layout:?}: the hide isn't over at 100 ms"
-            );
-            assert_eq!(
-                show_done, docked,
-                "{layout:?}: the show isn't over at 100 ms"
-            );
-            let hide_progress = (hide_mid - docked) / (hidden - docked);
-            let show_progress = (hidden - show_mid) / (hidden - docked);
+        let arc = layout == EffectiveLayout::ArcSidebar;
+        let travel = hidden - docked;
+        let full_slide = if arc { 175 } else { 200 };
+        for opening in [false, true] {
+            let progress = |w: f32| {
+                if opening {
+                    (hidden - w) / travel
+                } else {
+                    (w - docked) / travel
+                }
+            };
+            toggle(cx);
+            let first = progress(at(cx, 17));
             assert!(
-                (hide_progress - 0.875).abs() < 0.01 && (show_progress - 0.875).abs() < 0.01,
-                "{layout:?}: the show doesn't mirror the hide's ease-out: {hide_progress} vs {show_progress}"
+                first > 0.0 && first < 0.13,
+                "{layout:?}: first draw {first}"
             );
-        } else {
-            assert!(hide_done < hidden && show_done > docked, "{layout:?}");
+            let delayed = progress(at(cx, 33));
+            assert!(
+                delayed > first && delayed - first < 0.25,
+                "{layout:?}: missed frames {first} -> {delayed}"
+            );
+            let mut last = delayed;
+            for pair in [50, 67, 84, 100, 117, 134, 150, 167, full_slide].windows(2) {
+                let ms = pair[1];
+                let fraction = progress(at(cx, ms - pair[0]));
+                assert!(
+                    (last..=1.0).contains(&fraction) && fraction - last < 0.25,
+                    "{layout:?}: {last} -> {fraction} at {ms}ms"
+                );
+                last = fraction;
+            }
+            assert_eq!(last, 1.0);
         }
-        motion_clock::advance(Duration::from_millis(400));
-        assert_eq!(width(cx), docked);
-
         toggle(cx);
         let turned_at = at(cx, 30);
-        assert!(
-            turned_at > docked && turned_at < hidden,
-            "{layout:?}: {turned_at}"
-        );
+        assert!(turned_at > docked && turned_at < hidden);
+        motion_clock::advance(Duration::from_millis(12));
         toggle(cx);
-        assert_eq!(
-            width(cx),
-            turned_at,
-            "{layout:?}: turning back mid-slide jumped"
-        );
+        assert_eq!(width(cx), turned_at, "{layout:?}: reversed between draws");
         let returning = at(cx, 20);
-        let arc = layout == EffectiveLayout::ArcSidebar;
         assert!(
-            returning >= docked && (returning < turned_at || !arc && returning <= turned_at),
-            "{layout:?}: turning back didn't head straight home: {returning}"
+            returning >= docked && returning < turned_at,
+            "{layout:?}: {returning}"
         );
-        let settle = if arc { 80 } else { 180 };
-        assert_eq!(
-            at(cx, settle),
-            docked,
-            "{layout:?}: turning back overran its slide"
-        );
+        assert_eq!(at(cx, full_slide - 20), docked);
+
         browser
             .handle
             .update(cx, |_, window, _| window.remove_window())
