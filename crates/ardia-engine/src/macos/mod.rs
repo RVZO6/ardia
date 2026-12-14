@@ -918,6 +918,19 @@ impl crate::wire_engine::WireTransport for MacEngine {
 impl BrowserEngine for MacEngine {
     crate::wire_engine::delegate_wire_engine_methods!();
 
+    fn cover_sidebar_page(&self, tab: EngineTabId) -> Reply<Option<u64>> {
+        self.tab_async(
+            tab,
+            &json!({ "op": "coverPage", "keepShape": false, "sidebar": true }),
+            |c| {
+                let reply = payload(c)?;
+                let covered: bool = field(&reply, "covered")?;
+                let cover: u64 = field(&reply, "cover")?;
+                Ok((covered && cover > 0).then_some(cover))
+            },
+        )
+    }
+
     fn window_info(&self, window: EngineWindowId) -> EngineResult<WindowInfo> {
         typed(self.window_call(window, &json!({ "op": "info" }))?)
     }

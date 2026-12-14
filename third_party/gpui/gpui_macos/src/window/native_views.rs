@@ -88,6 +88,9 @@ fn note_native_view_input(
 
 #[derive(Default)]
 pub(super) struct NativeViews {
+    pub(super) slide: Option<gpui::EdgeSlide>,
+    active_slide: Option<bool>,
+    fixed: Option<Retained<objc2_quartz_core::CAMetalLayer>>,
     views: Vec<AttachedView>,
     /// The view GPUI has focused, which is the one that should be first responder.
     focused: Option<NativeViewId>,
@@ -855,6 +858,9 @@ fn has_overlapping_restack(
 /// What a scene changes about the window's attached views.
 #[derive(Default)]
 pub(super) struct Layout {
+    fixed: Option<Retained<objc2_quartz_core::CAMetalLayer>>,
+    page_color: Option<Rgba>,
+    edge_slide: Option<gpui::EdgeSlide>,
     placements: Vec<(NativeViewId, Option<Placement>)>,
     shown: Vec<(DrawOrder, NativeViewId)>,
     shown_rects: Vec<(DrawOrder, NativeViewId, [f64; 4])>,
@@ -871,6 +877,39 @@ pub(super) struct Layout {
 }
 
 impl Layout {
+    pub(super) fn prepare_edge(&mut self, state: &mut MacWindowState, scene: &Scene) {
+        use objc2_metal::{MTLCommandBuffer, MTLDrawable};
+        use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
+        let Some(gpui::EdgeSlide { opening, .. }) = self.edge_slide else {
+            return;
+        };
+        if state.native_views.active_slide == Some(opening) {
+            return;
+        }
+        let Some(main) = state.renderer.layer() else {
+            return;
+        };
+        let fixed = CAMetalLayer::new();
+        fixed.setDevice(main.device().as_deref());
+        fixed.setPixelFormat(main.pixelFormat());
+        fixed.setColorspace(main.colorspace().as_deref());
+        fixed.setWantsExtendedDynamicRangeContent(main.wantsExtendedDynamicRangeContent());
+        fixed.setOpaque(false);
+        fixed.setPresentsWithTransaction(true);
+        fixed.setFrame(main.frame());
+        fixed.setContentsScale(main.contentsScale());
+        fixed.setDrawableSize(main.drawableSize());
+        let Some(drawable) = fixed.nextDrawable() else {
+            return;
+        };
+        let Ok(buffer) = state.renderer.encode_scene_into(scene, &drawable.texture()) else {
+            return;
+        };
+        buffer.commit();
+        buffer.waitUntilScheduled();
+        drawable.present();
+        self.fixed = Some(fixed);
+    }
     fn material_order(&self) -> Vec<(MaterialUnit, [f64; 4])> {
         let mut entries = self
             .glass
@@ -1106,6 +1145,10 @@ pub(super) fn plan_layout(
         };
     }
 
+    let slide = state
+        .native_views
+        .slide
+        .filter(|_| scene.attached_native_views().count() == 1);
     let mut placements = Vec::new();
     let mut shown_rects: Vec<(DrawOrder, NativeViewId, [f64; 4])> = Vec::new();
     let mut backdrop_holes = Vec::new();
@@ -1141,7 +1184,26 @@ pub(super) fn plan_layout(
                 }
             }
         }
-        let placement = placement.map(|(_, placement)| placement);
+        let placement = placement.map(|(_, mut placement)| {
+            if let Some(gpui::EdgeSlide {
+                opening,
+                distance,
+                waiting,
+                ..
+            }) = slide
+            {
+                if waiting {
+                    let shift = -f64::from(distance) * 0.5;
+                    placement.view[0] += if opening { shift } else { -shift };
+                    if opening {
+                        placement.view[2] += f64::from(distance);
+                    }
+                } else if !opening {
+                    placement.view[2] += f64::from(distance);
+                }
+            }
+            placement
+        });
         if places_every_view || attached.needs_placement(placement) {
             placements.push((attached.id, placement));
         }
@@ -1156,6 +1218,14 @@ pub(super) fn plan_layout(
         }
     }
     Layout {
+        edge_slide: slide,
+        fixed: None,
+        page_color: slide.and_then(|_| {
+            scene
+                .attached_native_views()
+                .next()
+                .map(|v| Rgba::from(v.background))
+        }),
         placements,
         shown,
         shown_rects,
@@ -1169,6 +1239,52 @@ pub(super) fn plan_layout(
         gesture_started: None,
         traffic_light: None,
         idle: false,
+    }
+}
+
+fn slice(layer: &AnyObject, left: bool, width: f64) {
+    unsafe {
+        let mut bounds: NSRect = msg_send![layer, bounds];
+        if !left {
+            bounds.origin.x += bounds.size.width - width;
+        }
+        bounds.size.width = width;
+        let mask = new_layer();
+        set_layer_color(&mask, Some(&NSColor::blackColor()));
+        let _: () = msg_send![&*mask,setFrame:bounds];
+        let _: () = msg_send![layer,setMask:&*mask];
+    }
+}
+
+fn animate_slide(layer: &AnyObject, property: &str, slide: Option<gpui::EdgeSlide>, factor: f64) {
+    use objc2_foundation::{NSArray, NSNumber};
+    let key = NSString::from_str(&format!("edge.{property}"));
+    unsafe {
+        if let Some(gpui::EdgeSlide {
+            opening,
+            distance,
+            progress,
+            duration,
+            ..
+        }) = slide
+        {
+            let values = progress.map(|p| {
+                NSNumber::new_f64(
+                    factor * f64::from(distance) * f64::from(if opening { 1. - p } else { p }),
+                )
+            });
+            let values = NSArray::from_retained_slice(&values);
+            let animation: Retained<AnyObject> = msg_send![class!(CAKeyframeAnimation), animationWithKeyPath:&*NSString::from_str(property)];
+            let _: () = msg_send![&*animation,setValues:&*values];
+            let _: () = msg_send![&*animation,setAdditive:Bool::YES];
+            let _: () = msg_send![&*animation,setDuration:duration.as_secs_f64()];
+
+            let _: () = msg_send![&*animation,setRemovedOnCompletion:Bool::NO];
+            let _: () = msg_send![&*animation,setFillMode:&*NSString::from_str("forwards")];
+            let _: () = msg_send![layer,addAnimation:&*animation, forKey:&*key];
+        } else {
+            let _: () = msg_send![layer,removeAnimationForKey:&*key];
+        }
     }
 }
 
@@ -1231,6 +1347,14 @@ fn apply_frame_layout(window_state: &Rc<Mutex<MacWindowState>>, mut layout: Layo
     if let Some(request) = layout.traffic_light {
         window_state.lock().apply_traffic_light_request(request);
     }
+    let should_animate = {
+        let mut state = window_state.lock();
+        let prev = state.native_views.active_slide;
+        let next = layout.edge_slide.map(|s| s.opening);
+        state.native_views.slide = None;
+        state.native_views.active_slide = next;
+        prev != next
+    };
     let material_order = layout.material_order();
     let (native_window, gpui_view, placements, shown, glass, effects) = {
         let mut lock = window_state.lock();
@@ -1251,7 +1375,12 @@ fn apply_frame_layout(window_state: &Rc<Mutex<MacWindowState>>, mut layout: Layo
                 attached.warming = still_warming(was_warming, placement.as_ref());
                 let woke = was_warming && !attached.warming;
                 let corners = placement
-                    .map(|placement| CornerShape::new(&placement, attached.corner_radii))
+                    .map(|mut placement| {
+                        if layout.edge_slide.is_some() {
+                            placement.view = [0., 0., placement.bounds[0], placement.bounds[1]];
+                        }
+                        CornerShape::new(&placement, attached.corner_radii)
+                    })
                     .filter(|corners| *corners != attached.corners);
                 if let Some(corners) = corners {
                     attached.corners = corners;
@@ -1308,6 +1437,70 @@ fn apply_frame_layout(window_state: &Rc<Mutex<MacWindowState>>, mut layout: Layo
         }
     }
     let gpui_ns_view = unsafe { &*gpui_view.cast::<NSView>() };
+    if should_animate
+        && let Some(chrome) = {
+            let chrome: Option<Retained<AnyObject>> = unsafe { msg_send![gpui_ns_view, layer] };
+            chrome
+        }
+    {
+        let page: Option<Retained<AnyObject>> = shown
+            .first()
+            .and_then(|(_, container)| unsafe { msg_send![&**container, layer] });
+        with_disabled_actions(|| {
+            let mut state = window_state.lock();
+            if let Some(layer) = state.native_views.fixed.take() {
+                layer.removeFromSuperlayer();
+                unsafe {
+                    let _: () = msg_send![&*chrome,setMask:ptr::null::<AnyObject>()];
+                }
+            }
+            if let Some(gpui::EdgeSlide { distance, .. }) = layout.edge_slide
+                && let Some(fixed) = layout.fixed
+            {
+                let width = fixed.bounds().size.width;
+                let moving = (width * 0.58).round();
+                slice(&chrome, false, moving);
+                slice(&fixed, true, width - moving + f64::from(distance) + 1.);
+                unsafe {
+                    let host: *mut AnyObject = msg_send![&*chrome, superlayer];
+                    let _: () = msg_send![host,insertSublayer:&*fixed, below:&*chrome];
+                }
+                state.native_views.fixed = Some(fixed);
+            }
+            let child: Option<Retained<AnyObject>> = shown
+                .first()
+                .and_then(|(_, container)| {
+                    state
+                        .native_views
+                        .views
+                        .iter()
+                        .find(|v| v.container == *container)
+                })
+                .and_then(|v| unsafe { msg_send![&*v.view, layer] });
+            drop(state);
+            animate_slide(&chrome, "transform.translation.x", layout.edge_slide, 1.);
+            if let Some(child) = child {
+                let centered = layout.edge_slide.map(|s| gpui::EdgeSlide {
+                    opening: true,
+                    distance: if s.opening { s.distance } else { -s.distance },
+                    ..s
+                });
+                animate_slide(&child, "transform.translation.x", centered, 0.5);
+            }
+            if let Some(page) = page {
+                unsafe {
+                    let color = layout
+                        .edge_slide
+                        .map(|_| background_color(layout.page_color));
+                    set_layer_color(&page, color.as_deref());
+                }
+                let anchor: NSPoint = unsafe { msg_send![&*page, anchorPoint] };
+
+                animate_slide(&page, "position.x", layout.edge_slide, anchor.x);
+                animate_slide(&page, "bounds.size.width", layout.edge_slide, 1.);
+            }
+        });
+    }
     let glass = match glass {
         Some(glass) if layout.glass.is_empty() && glass.is_idle() => {
             window_state.lock().liquid_glass = Some(glass);

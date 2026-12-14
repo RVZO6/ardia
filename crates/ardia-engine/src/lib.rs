@@ -259,6 +259,11 @@ pub trait BrowserEngine {
         Reply::err(EngineError::Unsupported("choose files on this platform"))
     }
     fn enter_pip(&self, tab: EngineTabId, click_time: f64) -> Reply<PipEntry>;
+    fn cover_sidebar_page(&self, _tab: EngineTabId) -> Reply<Option<u64>> {
+        Reply::err(EngineError::Unsupported(
+            "cover sidebar resize on this platform",
+        ))
+    }
     fn cover_page(&self, tab: EngineTabId, keep_shape: bool) -> Reply<Option<u64>> {
         let _ = (tab, keep_shape);
         Reply::err(EngineError::Unsupported("cover pages on this platform"))

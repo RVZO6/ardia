@@ -89,6 +89,16 @@ struct DockSlide {
     decided: Option<(Vec<TabId>, bool)>,
 }
 
+struct EdgeTransition {
+    started: Instant,
+    tab: TabId,
+    url: String,
+    viewport: gpui::Size<gpui::Pixels>,
+    cover: Option<u64>,
+    curve: Curve,
+    duration: Duration,
+}
+
 pub const PAGE_FOCUS_RESTORE_WINDOW: Duration = Duration::from_secs(1);
 pub const PAGE_FOCUS_RETRY: Duration = Duration::from_millis(50);
 const GLOW_END_SLACK: Duration = Duration::from_millis(50);
@@ -150,6 +160,7 @@ pub struct BrowserWindowView {
     pub(crate) ui: ChromeUi,
     pub(crate) dock: Motion,
     dock_slide: Option<DockSlide>,
+    edge_transition: Option<EdgeTransition>,
     slide_frames: Option<crate::window::slide_frames::SlideFrames>,
     pub(crate) peek: Motion,
     pub(crate) peek_motion: crate::content::peek_motion::PeekDriver,
@@ -558,6 +569,7 @@ impl BrowserWindowView {
             },
             dock: Motion::rest(if shown { 1.0 } else { 0.0 }),
             dock_slide: None,
+            edge_transition: None,
             slide_frames: None,
             peek: Motion::rest(0.0),
             peek_motion: Default::default(),
@@ -1186,7 +1198,58 @@ impl BrowserWindowView {
                     window.window_handle().window_id().as_u64(),
                 );
             }
+            self.cancel_edge_transition();
+            if cfg!(all(target_os = "macos", debug_assertions))
+                && arc
+                && !duration.is_zero()
+                && !self.dock.running(now)
+                && std::env::var("ARDIA_EXPERIMENTAL_SIDEBAR").as_deref() == Ok("1")
+                && let Some(tab) = self.edge_tab()
+            {
+                self.edge_transition = Some(EdgeTransition {
+                    tab: tab.id.clone(),
+                    url: tab.url.clone(),
+                    started: now,
+                    viewport: window.viewport_size(),
+                    cover: None,
+                    curve,
+                    duration,
+                });
+                let host = self.host.clone();
+                let id = tab.id.clone();
+                cx.spawn_in(window, async move |view, cx| {
+                    let cover = host.cover_sidebar_page(id.clone()).await.ok().flatten();
+                    let used = view
+                        .update_in(cx, |view, _, cx| {
+                            let Some(transition) = view
+                                .edge_transition
+                                .as_mut()
+                                .filter(|transition| transition.started == now)
+                            else {
+                                return false;
+                            };
+                            transition.cover = cover;
+                            if cover.is_none() {
+                                view.edge_transition = None;
+                            }
+                            cx.notify();
+                            true
+                        })
+                        .unwrap_or(false);
+                    if !used && let Some(cover) = cover {
+                        host.uncover_page(id, cover, false);
+                    }
+                })
+                .detach();
+            }
             self.dock.go(target, duration, curve, now);
+            if self.edge_slide(now) {
+                cx.spawn_in(window, async move |view, cx| {
+                    cx.background_executor().timer(duration).await;
+                    let _ = view.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+            }
             self.sidebar_dock_changed(shown);
             if shown {
                 self.peek.snap(0.0);
@@ -4428,6 +4491,32 @@ impl BrowserWindowView {
         (inset <= 0.0, inset > 0.0)
     }
 
+    fn edge_tab(&self) -> Option<Arc<Tab>> {
+        let tab = self.active_tab()?;
+        if self.state.sidebar_side(self.window_id.as_str()) != SidebarSide::Right
+            || self.full_screen_page().is_some()
+            || self.state.split_of(tab.id.as_str()).is_some()
+            || self.state.shown_peek(self.window_id.as_str()).is_some()
+            || !(tab.url.starts_with("https://") || tab.url.starts_with("http://"))
+        {
+            return None;
+        }
+        let views = self.host.tab_native_views(tab.id.clone())?;
+        (views.page_view.is_some() && views.devtools_view.is_none()).then_some(tab)
+    }
+
+    fn cancel_edge_transition(&mut self) {
+        if let Some(slide) = self.edge_transition.take()
+            && let Some(cover) = slide.cover
+        {
+            self.host.uncover_page(slide.tab, cover, false);
+        }
+    }
+
+    fn edge_slide(&self, now: Instant) -> bool {
+        self.edge_transition.is_some() && self.dock.running(now)
+    }
+
     fn compute_layout(
         &mut self,
         window: &Window,
@@ -4449,7 +4538,11 @@ impl BrowserWindowView {
             inset: self.inset(window, menu_bar_shown),
             sidebar_width,
             trailing: self.state.sidebar_side(id) == SidebarSide::Right,
-            dock: self.dock.value(now),
+            dock: if self.edge_slide(now) {
+                1.0
+            } else {
+                self.dock.value(now)
+            },
             peek: self.peek.value(now),
             compact: self.state.settings.compact_toolbar,
             full_screen: self.window_full_screen(window),
@@ -5501,6 +5594,19 @@ impl BrowserWindowView {
         let window_full = self.window_full_screen(window);
         let page_full = self.full_screen_page().is_some();
         let menu_bar_shown = self.menu_bar_shown(window, page_full);
+        if let Some(edge) = &self.edge_transition
+            && (root_replaced
+                || self.ui.sidebar_drag.is_some()
+                || edge.viewport != window.viewport_size()
+                || self
+                    .edge_tab()
+                    .is_none_or(|tab| tab.id != edge.tab || tab.url != edge.url))
+        {
+            self.cancel_edge_transition();
+        }
+        if !self.dock.running(now) {
+            self.edge_transition = None;
+        }
         let mut layout = self.compute_layout(window, now, menu_bar_shown);
         let (removed, kept_by_menu_bar) =
             self.remove_in_full_screen(window, page_full, menu_bar_shown);
@@ -5602,7 +5708,16 @@ impl BrowserWindowView {
             .active_tab(self.window_id.as_str())
             .map(|tab| tab.id.clone());
         let panel_card = layout.card;
-        let dock_holds = self.dock_holds_page(now);
+        if let Some(edge) = &self.edge_transition {
+            window.edge_slide(gpui::EdgeSlide {
+                opening: self.dock.target() > 0.5,
+                waiting: edge.cover.is_none(),
+                distance: f32::from(px(layout.held.undocked_width() - layout.card.w)),
+                progress: std::array::from_fn(|i| edge.curve.apply(i as f32 / 32.0)),
+                duration: edge.duration,
+            });
+        }
+        let dock_holds = self.edge_transition.is_none() && self.dock_holds_page(now);
         let held_page = self.prepare_held_page(
             &mut layout,
             active_id.as_ref(),
@@ -5702,7 +5817,11 @@ impl BrowserWindowView {
         let capture_scene = self.sync_capture(layout.page(), window, cx);
         let toolbar_gliding = toolbar_moving
             && crate::content::auto_hide::with_motion(&self.window_id, |m| m.gliding(now));
-        if sliding || toolbar_gliding || self.dock.running(now) || self.peek.running(now) {
+        if sliding
+            || toolbar_gliding
+            || (self.dock.running(now) && !self.edge_slide(now))
+            || self.peek.running(now)
+        {
             window.request_interactive_frame();
         } else if fading
             || toast_motion

@@ -11,32 +11,97 @@
 #import "pip/ACPiPHost.h"
 #import "capture/ACCapture.h"
 
+#include <algorithm>
+#include <cmath>
+#include <optional>
+
+static std::optional<double> FrameDisplacement(CGImageRef a, CGImageRef b) {
+  int w = CGImageGetWidth(a), h = CGImageGetHeight(a), width = CGImageGetWidth(b);
+  if (w < 8 || width < 8 || h < 1 || w > 16384 || width > 16384 || h > 16384) return std::nullopt;
+  if (CGImageGetHeight(b) != CGImageGetHeight(a) || CGImageGetBitsPerPixel(a) != 32 ||
+      CGImageGetBitsPerPixel(b) != 32)
+    return 0;
+  CFDataRef from = CGDataProviderCopyData(CGImageGetDataProvider(a));
+  CFDataRef to = CGDataProviderCopyData(CGImageGetDataProvider(b));
+  if (!from || !to) {
+    if (from) CFRelease(from);
+    if (to) CFRelease(to);
+    return 0;
+  }
+  if (CFDataGetLength(from) < (CFIndex)(CGImageGetBytesPerRow(a) * h) ||
+      CFDataGetLength(to) < (CFIndex)(CGImageGetBytesPerRow(b) * h)) {
+    CFRelease(from);
+    CFRelease(to);
+    return std::nullopt;
+  }
+  int radius = std::min(480, std::abs(w - width));
+  int votes[961] = {};
+  int samples = 0;
+  int center = (width - w) / 2;
+  for (int y = h / 11; y < h * 3 / 5; y += 7) {
+    const auto *before = CFDataGetBytePtr(from) + CGImageGetBytesPerRow(a) * y;
+    const auto *after = CFDataGetBytePtr(to) + CGImageGetBytesPerRow(b) * y;
+    for (int x = std::max(3, w / 7); x < std::min(w - 3, 4 * w / 5); x += 5) {
+      const auto *q = before + 4 * x;
+      if (std::abs(q[1] - q[-7]) < 24 && std::abs(q[1] - q[9]) < 24) continue;
+      ++samples;
+      for (int i = std::max(-radius, 2 - x - center); i <= std::min(radius, width - 3 - x - center); i++) {
+        const auto *r = after + 4 * (x + center + i);
+        if (std::abs(q[1] - r[1]) + std::abs(q[-7] - r[-7]) + std::abs(q[9] - r[9]) < 22) ++votes[480 + i];
+      }
+    }
+  }
+  CFRelease(from);
+  CFRelease(to);
+  int best = 480;
+  for (int i = 0; i <= 960; i++)
+    if (votes[i] > votes[best]) best = i;
+  if (votes[best] < std::max(18, samples / 18)) return std::nullopt;
+  return (width - w) * .5 - center - (best - 480);
+}
+
 @interface ACPageCover : NSView
 @property(nonatomic, readonly) uint64_t serial;
-+ (void)coverTab:(ArdiaCoreTab *)tab keepingShape:(BOOL)keepsShape then:(void (^)(uint64_t cover))then;
++ (void)coverTab:(ArdiaCoreTab *)tab
+    keepingShape:(BOOL)keepsShape
+         sidebar:(BOOL)sidebar
+            then:(void (^)(uint64_t cover))then;
 - (void)uncover:(BOOL)fade;
 @end
 
 @implementation ACPageCover {
   CGImageRef _picture;
   BOOL _keepsShape;
+  CGFloat _pointWidth;
+  __weak ArdiaCoreTab *_sourceTab;
+  CFTimeInterval _started;
+  BOOL _requested;
 }
 
-+ (void)coverTab:(ArdiaCoreTab *)tab keepingShape:(BOOL)keepsShape then:(void (^)(uint64_t cover))then {
++ (void)coverTab:(ArdiaCoreTab *)tab keepingShape:(BOOL)keepsShape sidebar:(BOOL)sidebar then:(void (^)(uint64_t cover))then {
   static uint64_t lastSerial = 0;
   NSView *page = tab.view;
   if (!page.window || page.isHiddenOrHasHiddenAncestor) return then(0);
   __weak ArdiaCoreTab *weakTab = tab;
   __weak NSWindow *weakWindow = page.window;
   __weak NSView *weakHost = page.superview;
-  [tab copyPicture:0.25
+  NSSize initial = page.bounds.size;
+  [tab copyPicture:(sidebar ? 0.12 : 0.25)
         completion:^(CGImageRef picture) {
           ArdiaCoreTab *t = weakTab;
           NSView *now = t.view;
           if (!picture || !now.window || now.window != weakWindow || now.superview != weakHost) return then(0);
+          if (sidebar && (!NSEqualSizes(initial,now.bounds.size) || now.isHiddenOrHasHiddenAncestor)) return then(0);
           ACPageCover *cover = [[ACPageCover alloc] initWithFrame:now.bounds picture:picture];
           cover->_serial = ++lastSerial;
           cover->_keepsShape = keepsShape;
+          if (sidebar) {
+            cover->_pointWidth=now.bounds.size.width;
+            cover->_sourceTab=t;
+            cover->_started=CACurrentMediaTime();
+            __weak ACPageCover *pending=cover;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,265*NSEC_PER_MSEC),dispatch_get_main_queue(),^{[pending uncover:NO];});
+          }
           [now addSubview:cover];
           [cover displayIfNeeded];
           [cover updateLayer];
@@ -52,11 +117,78 @@
     self.layer.contents = (__bridge id)_picture;
     self.layer.contentsGravity = kCAGravityResize;
     __weak ACPageCover *weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-      [weakSelf uncover:NO];
-    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)), dispatch_get_main_queue(),
+                   ^{
+                     [weakSelf uncover:NO];
+                   });
   }
   return self;
+}
+
+- (void)setFrameSize:(NSSize)size {
+  [super setFrameSize:size];
+  if (_pointWidth <= 0 || _requested || fabs(size.width - _pointWidth) < 1.) return;
+  _requested = YES;
+  __weak ACPageCover *pending = self;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [pending awaitFrame:0];
+  });
+}
+
+- (void)awaitFrame:(int)pass {
+  ArdiaCoreTab *tab = _sourceTab;
+  if (!self.superview || self.superview != tab.view) return;
+  __weak ACPageCover *pending = self;
+  [tab copyPicture:0.10
+        completion:^(CGImageRef next) {
+          ACPageCover *cover = pending;
+          if (!cover || !cover.superview || cover.superview != tab.view) return;
+          const CGFloat scale = CGImageGetWidth(cover->_picture) / cover->_pointWidth;
+          const CGFloat width = tab.view.bounds.size.width;
+          BOOL ready = next && fabs(CGImageGetWidth(next) - width * scale) < 1.5 &&
+                       fabs(width - cover->_pointWidth) > 1.;
+          if (!ready && pass < 3) {
+            [cover awaitFrame:pass + 1];
+            return;
+          }
+          if (!ready) return [cover uncover:NO];
+          CGImageRef before = CGImageRetain(cover->_picture);
+          CGImageRef after = CGImageRetain(next);
+          dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+            auto offset = FrameDisplacement(before, after);
+            CGImageRelease(before);
+            CGImageRelease(after);
+            double displacement = offset.value_or(0.) / scale;
+            dispatch_async(dispatch_get_main_queue(), ^{
+              ACPageCover *cover = pending;
+              if (!cover || !cover.superview || cover.superview != tab.view) return;
+              if (tab.view.isHiddenOrHasHiddenAncestor || fabs(tab.view.bounds.size.width - width) > 0.5)
+                return [cover uncover:NO];
+              if ((!offset || fabs(displacement) > fabs(width - cover->_pointWidth) * 0.51) && pass < 3 &&
+                  CACurrentMediaTime() - cover->_started < 0.165) {
+                [cover awaitFrame:pass + 1];
+                return;
+              }
+              [CATransaction begin];
+              [CATransaction setDisableActions:YES];
+              if (fabs(displacement) > 1.) {
+                CABasicAnimation *adjust = [CABasicAnimation animationWithKeyPath:@"position.x"];
+                adjust.fromValue = @(displacement);
+                adjust.toValue = @0;
+                adjust.additive = YES;
+                adjust.duration = std::clamp(0.065 + fabs(displacement) * 0.00035, 0.08, 0.125);
+                adjust.timingFunction =
+                    [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+                float fps = tab.view.window.screen.maximumFramesPerSecond;
+                if (fps > 0)
+                  adjust.preferredFrameRateRange = CAFrameRateRangeMake(std::min(120.f, fps), fps, fps);
+                [tab.view.layer addAnimation:adjust forKey:@"pageAlignment"];
+              }
+              [cover uncover:NO];
+              [CATransaction commit];
+            });
+          });
+        }];
 }
 
 - (void)dealloc {
@@ -70,6 +202,11 @@
 - (void)updateLayer {
   self.layer.contents = (__bridge id)_picture;
   self.layer.contentsGravity = _keepsShape ? kCAGravityResizeAspect : kCAGravityResize;
+  if (_pointWidth>0) {
+    self.layer.contentsGravity = kCAGravityCenter;
+    self.layer.contentsScale = CGImageGetWidth(_picture)/_pointWidth;
+    self.layer.masksToBounds = YES;
+  }
   self.layer.backgroundColor = _keepsShape ? NSColor.blackColor.CGColor : nil;
 }
 
@@ -83,6 +220,17 @@
 
 - (void)uncover:(BOOL)fade {
   if (!self.superview) return;
+  if (_pointWidth > 0) {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [self.layer removeAllAnimations];
+    self.layer.contents = nil;
+    self.layer.opacity = 0;
+    self.hidden = YES;
+    [self removeFromSuperview];
+    [CATransaction commit];
+    return;
+  }
   if (!fade) return [self removeFromSuperview];
   [NSAnimationContext
       runAnimationGroup:^(NSAnimationContext *context) {
@@ -102,6 +250,7 @@
 #include <atomic>
 #include <climits>
 #include <cmath>
+#include <optional>
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
@@ -3129,6 +3278,7 @@ extern "C" ArdiaBridgeStatus ardia_bridge_tab_async(uint64_t tabId, const char *
     } else if ([op isEqualToString:@"coverPage"]) {
       [ACPageCover coverTab:tab
                keepingShape:Flag(args, @"keepShape")
+                    sidebar:Flag(args, @"sidebar")
                        then:^(uint64_t cover) { [done finish:@{@"covered" : @(cover != 0), @"cover" : @(cover)}]; }];
     } else if ([op isEqualToString:@"captureFrame"]) {
       ACCaptureTakeFrame(tab, ^(NSDictionary *payload, NSData *bytes, NSString *error) {

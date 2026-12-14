@@ -1345,6 +1345,16 @@ pub enum TextInputStateChange {
     ContentChanged,
 }
 
+#[allow(missing_docs)]
+#[derive(Clone, Copy, Debug)]
+pub struct EdgeSlide {
+    pub opening: bool,
+    pub waiting: bool,
+    pub distance: f32,
+    pub duration: std::time::Duration,
+    pub progress: [f32; 33],
+}
+
 #[expect(missing_docs)]
 pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn bounds(&self) -> Bounds<Pixels>;
@@ -1524,6 +1534,8 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// Draws `scene`, returning whether a frame was submitted. A platform that
     /// skips the frame, like one with no drawable to draw into, returns false.
     fn draw(&self, scene: &Scene) -> bool;
+    #[allow(missing_docs)]
+    fn set_edge_slide(&self, _slide: EdgeSlide) {}
     /// Draws a new window's first frame while the window is being opened,
     /// before any frame request arrives. Returns whether the frame was drawn;
     /// when it wasn't, the first frame request draws it as usual.

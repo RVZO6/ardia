@@ -1966,8 +1966,9 @@ impl MacWindow {
         mut this: parking_lot::MutexGuard<'_, MacWindowState>,
         drawable: frame_drawable::FrameDrawable,
         scene: &gpui::Scene,
-        native_view_layout: native_views::Layout,
+        mut native_view_layout: native_views::Layout,
     ) -> bool {
+        native_view_layout.prepare_edge(&mut this, scene);
         let drew = match drawable {
             frame_drawable::FrameDrawable::Acquired(drawable)
                 if !this.renderer.is_display_link_attached() =>
@@ -2918,6 +2919,10 @@ impl PlatformWindow for MacWindow {
         // SAFETY: The caller guarantees `view` is a live `NSView` with no superview, and
         // platform windows are only used on the main thread.
         unsafe { native_views::attach(&self.0, id, view) }
+    }
+
+    fn set_edge_slide(&self, slide: gpui::EdgeSlide) {
+        self.0.lock().native_views.slide = Some(slide);
     }
 
     fn set_focused_native_view(&self, id: Option<gpui::NativeViewId>) {
