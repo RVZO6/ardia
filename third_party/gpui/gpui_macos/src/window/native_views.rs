@@ -880,12 +880,13 @@ impl Layout {
     pub(super) fn prepare_edge(&mut self, state: &mut MacWindowState, scene: &Scene) {
         use objc2_metal::{MTLCommandBuffer, MTLDrawable};
         use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
-        let Some(gpui::EdgeSlide { opening, .. }) = self.edge_slide else {
+        let Some(slide) = self.edge_slide else {
             return;
         };
-        if state.native_views.active_slide == Some(opening) {
+        if state.native_views.active_slide == Some(slide.opening) {
             return;
         }
+        self.edge_slide = None;
         let Some(main) = state.renderer.layer() else {
             return;
         };
@@ -909,7 +910,9 @@ impl Layout {
         buffer.waitUntilScheduled();
         drawable.present();
         self.fixed = Some(fixed);
+        self.edge_slide = Some(slide);
     }
+
     fn material_order(&self) -> Vec<(MaterialUnit, [f64; 4])> {
         let mut entries = self
             .glass
@@ -1120,6 +1123,7 @@ pub(super) fn plan_layout(
         .as_ref()
         .is_none_or(|effects| effects.is_idle());
     if state.native_views.views.is_empty()
+        && state.native_views.active_slide.is_none()
         && glass.is_empty()
         && glass_idle
         && effects.is_empty()
@@ -1185,22 +1189,8 @@ pub(super) fn plan_layout(
             }
         }
         let placement = placement.map(|(_, mut placement)| {
-            if let Some(gpui::EdgeSlide {
-                opening,
-                distance,
-                waiting,
-                ..
-            }) = slide
-            {
-                if waiting {
-                    let shift = -f64::from(distance) * 0.5;
-                    placement.view[0] += if opening { shift } else { -shift };
-                    if opening {
-                        placement.view[2] += f64::from(distance);
-                    }
-                } else if !opening {
-                    placement.view[2] += f64::from(distance);
-                }
+            if let Some(slide) = slide {
+                placement.view[2] += f64::from(slide.distance * slide.remaining);
             }
             placement
         });
@@ -1351,7 +1341,6 @@ fn apply_frame_layout(window_state: &Rc<Mutex<MacWindowState>>, mut layout: Layo
         let mut state = window_state.lock();
         let prev = state.native_views.active_slide;
         let next = layout.edge_slide.map(|s| s.opening);
-        state.native_views.slide = None;
         state.native_views.active_slide = next;
         prev != next
     };
@@ -1458,7 +1447,7 @@ fn apply_frame_layout(window_state: &Rc<Mutex<MacWindowState>>, mut layout: Layo
                 && let Some(fixed) = layout.fixed
             {
                 let width = fixed.bounds().size.width;
-                let moving = (width * 0.58).round();
+                let moving = ((width + f64::from(distance)) * 0.5).round();
                 slice(&chrome, false, moving);
                 slice(&fixed, true, width - moving + f64::from(distance) + 1.);
                 unsafe {
@@ -1467,26 +1456,8 @@ fn apply_frame_layout(window_state: &Rc<Mutex<MacWindowState>>, mut layout: Layo
                 }
                 state.native_views.fixed = Some(fixed);
             }
-            let child: Option<Retained<AnyObject>> = shown
-                .first()
-                .and_then(|(_, container)| {
-                    state
-                        .native_views
-                        .views
-                        .iter()
-                        .find(|v| v.container == *container)
-                })
-                .and_then(|v| unsafe { msg_send![&*v.view, layer] });
             drop(state);
             animate_slide(&chrome, "transform.translation.x", layout.edge_slide, 1.);
-            if let Some(child) = child {
-                let centered = layout.edge_slide.map(|s| gpui::EdgeSlide {
-                    opening: true,
-                    distance: if s.opening { s.distance } else { -s.distance },
-                    ..s
-                });
-                animate_slide(&child, "transform.translation.x", centered, 0.5);
-            }
             if let Some(page) = page {
                 unsafe {
                     let color = layout

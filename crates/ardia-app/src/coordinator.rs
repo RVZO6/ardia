@@ -732,26 +732,6 @@ fn noop_poll(task: &mut LocalTask) -> Poll<()> {
 }
 
 impl AppCoordinator {
-    fn request_cover(
-        &self,
-        tab_id: TabId,
-        keep_shape: Option<bool>,
-    ) -> futures::channel::oneshot::Receiver<Option<u64>> {
-        let (tx, rx) = futures::channel::oneshot::channel();
-        let (Some(engine_tab), Some(engine)) = (self.engine_tab(&tab_id), self.engine()) else {
-            let _ = tx.send(None);
-            return rx;
-        };
-        let reply = match keep_shape {
-            Some(keep) => engine.cover_page(engine_tab, keep),
-            None => engine.cover_sidebar_page(engine_tab),
-        };
-        self.spawn(async move {
-            let _ = tx.send(reply.await.ok().flatten());
-        });
-        rx
-    }
-
     pub fn new(
         store: Arc<BrowserStore>,
         engine: Arc<dyn BrowserEngine>,
@@ -5022,19 +5002,21 @@ impl UiHost for AppCoordinator {
             })
     }
 
-    fn cover_sidebar_page(
-        &self,
-        tab_id: TabId,
-    ) -> futures::channel::oneshot::Receiver<Option<u64>> {
-        self.request_cover(tab_id, None)
-    }
-
     fn cover_page(
         &self,
         tab_id: TabId,
         keep_shape: bool,
     ) -> futures::channel::oneshot::Receiver<Option<u64>> {
-        self.request_cover(tab_id, Some(keep_shape))
+        let (tx, rx) = futures::channel::oneshot::channel();
+        let (Some(engine_tab), Some(engine)) = (self.engine_tab(&tab_id), self.engine()) else {
+            let _ = tx.send(None);
+            return rx;
+        };
+        let reply = engine.cover_page(engine_tab, keep_shape);
+        self.spawn(async move {
+            let _ = tx.send(reply.await.ok().flatten());
+        });
+        rx
     }
 
     fn uncover_page(&self, tab_id: TabId, cover: u64, fade: bool) {

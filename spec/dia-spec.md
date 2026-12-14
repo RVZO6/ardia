@@ -334,6 +334,21 @@ screen capture (frames 8–33 ms apart, most 17), so timings are ±1 frame. Edge
 - Ours (`ardia_theme::motion`: `PEEK_IN_MS`, `ARC_PEEK_OUT_MS`, `ARC_DOCK_MS`; the legacy `dockMotion.test.mjs` holds
   the traced points), behind `sidebarSlide`.
 
+#### Measuring the right dock on macOS
+
+In a hidden debug build, compare a fresh session with and without `ARDIA_EXPERIMENTAL_SIDEBAR=1`.
+Use a right sidebar with the address bar in it, a 1492 × 929 window, a 230 pt sidebar and a 9 pt inset.
+The experimental path animates the chrome and clip in Core Animation, not the page. Both arms use the
+same 100 ms cubic ease-out. Record three opens and closes per site at 120 Hz, alternating which arm
+runs first. Keep split views, DevTools, Reduce Motion and docking from a peek on their normal paths.
+
+Track the edge separately from a landmark in the page. Collapse repeated source timestamps, fit only
+the start time of the known curve to the observed travel, and take the RMS of the difference between
+observed and predicted frame steps. Check for a fixed heading moving on Wikipedia, the feed crossing a
+responsive breakpoint on X, and a late grid change on YouTube. A smooth edge does not prove a smooth
+page. Translating a centered screenshot moved fixed content; waiting for a new frame before aligning
+it delayed the feed. Keep this off by default until both the edge and the page pass.
+
 #### Arc note: Clear above the unpinned tabs (Arc's bundle and a user's screenshot, 2026-10-16)
 
 Arc, not Dia. From Arc's binary: the divider is `UnpinnedSectionDividerCellView` (a border view, a down-arrow image,

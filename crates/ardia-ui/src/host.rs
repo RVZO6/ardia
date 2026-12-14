@@ -597,15 +597,6 @@ pub trait UiHost: Send + Sync + 'static {
         0
     }
 
-    fn cover_sidebar_page(
-        &self,
-        _tab_id: TabId,
-    ) -> futures::channel::oneshot::Receiver<Option<u64>> {
-        let (tx, rx) = futures::channel::oneshot::channel();
-        let _ = tx.send(None);
-        rx
-    }
-
     fn cover_page(
         &self,
         tab_id: TabId,

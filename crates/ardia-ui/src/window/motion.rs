@@ -44,6 +44,10 @@ pub fn dock_move(open: bool, animated: bool, arc: bool, peek_out: bool) -> DockM
 }
 
 impl Curve {
+    pub(super) fn edge_samples(self) -> [f32; 33] {
+        std::array::from_fn(|i| self.apply(i as f32 / 32.0))
+    }
+
     pub fn apply(self, t: f32) -> f32 {
         let t = t.clamp(0.0, 1.0);
         match self {
@@ -131,6 +135,25 @@ impl Motion {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compositor_keyframes_follow_the_native_dock_clock_in_both_directions() {
+        let now = Instant::now();
+        let duration = Duration::from_millis(ardia_theme::motion::ARC_DOCK_MS);
+        let samples = Curve::EaseOut.edge_samples();
+        assert_eq!(samples[0], 0.0);
+        assert_eq!(samples[32], 1.0);
+        assert!(samples.windows(2).all(|pair| pair[0] <= pair[1]));
+        for target in [0.0, 1.0] {
+            let mut dock = Motion::rest(1.0 - target);
+            dock.go(target, duration, Curve::EaseOut, now);
+            for (i, sample) in samples.iter().enumerate() {
+                let frame = now + duration * i as u32 / 32;
+                let remaining = if target > 0.5 { 1.0 - sample } else { *sample };
+                assert!((1.0 - dock.value(frame) - remaining).abs() < 0.00001);
+            }
+        }
+    }
 
     #[test]
     fn motions_run_from_where_they_are_to_their_target_without_overshoot() {

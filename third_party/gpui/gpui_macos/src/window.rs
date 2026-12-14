@@ -1826,6 +1826,7 @@ impl MacWindow {
             let places_every_view = this.deferred_presents.holds_layouts();
             let mut native_view_layout =
                 native_views::plan_layout(&this, scene, places_every_view, &[]);
+            this.native_views.slide = None;
             native_view_layout.set_traffic_light(this.traffic_light_requests.for_frame());
             let native_view_layout = this.deferred_presents.supersede_all(native_view_layout);
             native_views::update_background(&mut this, scene);
@@ -1838,6 +1839,7 @@ impl MacWindow {
         let follows_deferred_presents = this.deferred_presents.holds_layouts();
         let mut native_view_layout =
             native_views::plan_layout(&this, scene, follows_deferred_presents, &[]);
+        this.native_views.slide = None;
         let material_changes = follows_deferred_presents
             || this.traffic_light_requests.pending().is_some()
             || native_view_layout.changes_shown_materials(&this, scene);

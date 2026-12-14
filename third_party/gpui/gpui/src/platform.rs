@@ -1349,7 +1349,7 @@ pub enum TextInputStateChange {
 #[derive(Clone, Copy, Debug)]
 pub struct EdgeSlide {
     pub opening: bool,
-    pub waiting: bool,
+    pub remaining: f32,
     pub distance: f32,
     pub duration: std::time::Duration,
     pub progress: [f32; 33],
