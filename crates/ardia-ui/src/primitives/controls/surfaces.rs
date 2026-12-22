@@ -101,6 +101,14 @@ pub fn surface(glass: bool, radius: f32, p: &Palette) -> gpui::Div {
     }
 }
 
+pub fn pill_fill(glass: bool, p: &Palette) -> Hsla {
+    if glass {
+        GlassRole::Control.tint(p.glass_panel_tint)
+    } else {
+        p.theme_panel
+    }
+}
+
 pub fn pill_surface(
     id: impl Into<ElementId>,
     glass: bool,
@@ -110,14 +118,21 @@ pub fn pill_surface(
     p: &Palette,
 ) -> gpui::Stateful<gpui::Div> {
     let (hover, pressed) = (p.row_hover, p.toolbar_pressed);
-    surface(glass, ardia_theme::tokens::capsule(height), p)
+    let pill = surface(glass, ardia_theme::tokens::capsule(height), p)
         .id(id)
         .h(px(height))
         .pl(px(leading))
         .pr(px(trailing))
-        .when(!glass, |this| {
-            this.hover(move |style| style.bg(hover))
-                .active(move |style| style.bg(pressed))
+        .hover(move |style| style.bg(hover))
+        .active(move |style| style.bg(pressed));
+    if !glass {
+        return pill;
+    }
+    pill.shadow(crate::primitives::glass::control_glass_shadow(p.dark).to_vec())
+        .shadow_outside_only()
+        .glass_surface(gpui::GlassSurfaceStyle {
+            tint: Some(pill_fill(glass, p)),
+            ..Default::default()
         })
 }
 
