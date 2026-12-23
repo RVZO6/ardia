@@ -185,6 +185,24 @@ fn the_selected_pill_frosts_the_rows_under_it_through_its_whole_fade(cx: &mut Te
         (vec![1.0], 0),
         "the resting pill is one glass surface above the row titles, with none beneath them"
     );
+    let (style, tint) = browser.visual(cx).update(|window, _| {
+        window
+            .rendered_scene()
+            .groups
+            .iter()
+            .find_map(|group| group.surface)
+            .map(|glass| (glass.style, glass.tint))
+            .expect("the pill's glass")
+    });
+    assert_eq!(
+        style,
+        gpui::LiquidGlassStyle::Clear,
+        "the pill bends the titles under it instead of fogging them out"
+    );
+    assert!(
+        tint.is_some_and(|tint| tint.a <= 0.2),
+        "a heavier tint turns the pill near-solid: {tint:?}"
+    );
     browser.activate_tab(cx, &tabs[1]);
     let mut fading = Vec::new();
     for _ in 0..12 {
